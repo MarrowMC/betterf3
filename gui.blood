@@ -1,0 +1,1577 @@
+namespace betterf3
+
+// Native Minecraft-styled interactive configuration GUIs replacing upstream's
+// ModConfigScreen, GeneralOptionsScreen, ModulesScreen (+ ModuleListWidget),
+// EditModulesScreen, and AddModuleScreen on standalone Marrow.
+//
+// Built strictly with `kit_vanilla` SDK widgets and integer-snapped 0px
+// `marrow.Ui.surface` primitives: tactile 9-slice bevels, a single recessed
+// inset well per list, flat rows with sharp rectangular selection highlights,
+// chunky pixel scrollbars, square beveled toggles, notched sliders, editable
+// `Ui.text_edit` fields, live RGB/ARGB swatches with an inline 16-color
+// Minecraft palette picker, clean-room pixel-art reorder arrows (zero Mojang
+// sprites), localized hover tooltips, and two-step Escape.
+
+/// Ticks to wait after `/betterf3` before opening `MarrowScreen` so `ChatScreen`
+/// finishes closing on the submit tick.
+pub const CONFIG_OPEN_MAX_WAIT_TICKS: u8 = 10u8
+
+priv const GUI_BACKDROP_RGBA: u32 = 0x0000_0099u32
+priv const GUI_PAD: f32 = 8.0f32
+priv const GUI_HEADER_H: f32 = 20.0f32
+priv const GUI_FOOTER_H: f32 = 28.0f32
+priv const GUI_SCROLLBAR_W: f32 = 8.0f32
+priv const GUI_TOOLTIP_WRAP: u64 = 46u64
+
+priv const COL_ROW_HOVER: u32 = 0xFFFF_FF18u32
+priv const COL_ROW_SEL_BG: u32 = 0x0000_00B8u32
+priv const COL_ROW_SEL_BORDER: u32 = 0xFFFF_FFFFu32
+priv const COL_DIVIDER: u32 = 0x5555_55FFu32
+priv const COL_MUTED_TEXT: u32 = 0xAAAA_AAFFu32
+priv const COL_DIM_TEXT: u32 = 0x7777_77FFu32
+priv const COL_WHITE: u32 = 0xFFFF_FFFFu32
+priv const COL_BLACK: u32 = 0x0000_00FFu32
+priv const COL_ERR_RED: u32 = 0xFF55_55FFu32
+priv const COL_ARROW_IDLE: u32 = 0x8A8E_96FFu32
+priv const COL_ARROW_HOVER: u32 = 0xFFFF_55FFu32
+priv const COL_ARROW_DISABLED: u32 = 0x3A3D_42FFu32
+priv const COL_ARROW_BG: u32 = 0x2224_28FFu32
+priv const COL_CHECKER_A: u32 = 0xB0B0_B0FFu32
+priv const COL_CHECKER_B: u32 = 0x5858_58FFu32
+priv const COL_SWATCH_BORDER: u32 = 0x3A3E_46FFu32
+priv const COL_SWATCH_HI: u32 = 0xC8C8_C8FFu32
+
+/// Active page inside the BetterF3 configuration screen.
+@derive(Copy, Eq)
+pub enum GuiPage {
+    /// `ModConfigScreen` (entry menu: General Settings, Left Modules, Right Modules, Done).
+    Root
+    /// `GeneralOptionsScreen` (all 15 `GeneralOptions`).
+    General
+    /// `ModulesScreen` (left or right ordered module list).
+    Modules
+    /// `EditModulesScreen` (enable, colors, module-specific options, per-line toggles).
+    EditModule
+    /// `AddModuleScreen` (pick one of the 15 distinct module kinds).
+    AddModule
+}
+
+/// Action returned by `render_config_gui` or `handle_gui_escape`.
+@derive(Copy, Eq)
+pub enum GuiAction {
+    /// No config persistence or screen close requested.
+    None
+    /// Persist the updated `Config` and mark module caches dirty; keep screen open.
+    SaveConfig
+    /// Persist the updated `Config` and close `MarrowScreen`.
+    SaveAndClose
+    /// Close `MarrowScreen` without persisting unsaved changes.
+    Close
+    /// Consumed `Escape` internally (blurred a text field or returned to a parent page).
+    Consumed
+    /// Consumed `Escape` internally and modified `Config` (e.g. leaving `ModulesScreen`).
+    ConsumedAndSave
+}
+
+/// Which color field's inline 16-color palette picker is currently expanded.
+@derive(Copy, Eq)
+pub enum PaletteSlot {
+    /// No palette expanded.
+    None
+    /// `GeneralOptions.background_color`.
+    Background
+    /// `ModuleConfig.color_a`.
+    ColorA
+    /// `ModuleConfig.color_b`.
+    ColorB
+    /// `ModuleConfig.color_c`.
+    ColorC
+    /// `ModuleConfig.name_color`.
+    NameColor
+    /// `ModuleConfig.value_color`.
+    ValueColor
+}
+
+/// Session-only state for all 5 BetterF3 config screens (never persisted to disk).
+pub struct GuiState {
+    /// `true` while the config screen is open.
+    pub open: bool
+    /// `true` while waiting for `ChatScreen` to close after `/betterf3`.
+    pub pending_open: bool
+    /// Target page once a deferred `/betterf3` open completes.
+    pub pending_page: GuiPage
+    /// Target column side when `pending_page == .Modules`.
+    pub pending_side: Position
+    /// Remaining wait ticks before dropping a stale `pending_open`.
+    pub pending_ticks: u8
+    /// `true` once the host acknowledged `MarrowScreen` open.
+    pub host_seen_open: bool
+    /// Grace ticks before reconciling an unacknowledged `open_local_screen`.
+    pub open_grace_ticks: u8
+    /// Currently displayed page.
+    pub page: GuiPage
+    /// `true` when any `Ui.text_edit` held keyboard focus on the most recent rendered frame.
+    pub any_text_focused: bool
+    /// Edge guard preventing the same physical `Escape` press from firing twice across hooks.
+    pub esc_latched: bool
+    /// Currently expanded inline 16-color palette slot.
+    pub open_palette: PaletteSlot
+
+    // --- GeneralOptionsScreen draft ---
+    /// Editable draft of `GeneralOptions`.
+    pub gen_draft: GeneralOptions
+    /// Text buffer for `animationSpeed`.
+    pub gen_speed_text: str
+    /// Text buffer for `fontScale`.
+    pub gen_scale_text: str
+    /// Text buffer for `background_color` (`#AARRGGBB`).
+    pub gen_bg_text: str
+
+    // --- ModulesScreen draft ---
+    /// Column currently being edited (`.Left` or `.Right`).
+    pub mod_side: Position
+    /// Editable draft copy of the active column's module list.
+    pub mod_draft: Vec<ModuleConfig>
+    /// Selected index in `mod_draft`, or `-1` when nothing is selected.
+    pub mod_selected: i32
+
+    // --- EditModulesScreen draft ---
+    /// Index in `mod_draft` being edited.
+    pub edit_index: u64
+    /// Editable draft copy of the selected `ModuleConfig`.
+    pub edit_draft: ModuleConfig
+    /// Text buffer for `color_a` (`#RRGGBB`).
+    pub edit_color_a_text: str
+    /// Text buffer for `color_b` (`#RRGGBB`).
+    pub edit_color_b_text: str
+    /// Text buffer for `color_c` (`#RRGGBB`).
+    pub edit_color_c_text: str
+    /// Text buffer for `name_color` (`#RRGGBB`).
+    pub edit_name_color_text: str
+    /// Text buffer for `value_color` (`#RRGGBB`).
+    pub edit_value_color_text: str
+    /// Text buffer for `EmptyModule.empty_lines`.
+    pub edit_empty_lines_text: str
+    /// Text buffer for `SystemModule.time_format`.
+    pub edit_time_format_text: str
+
+    // --- AddModuleScreen ---
+    /// Currently selected `ModuleKind` to add (defaults to `.Empty`, matching upstream).
+    pub add_selected: ModuleKind
+}
+
+/// Returns a fresh closed `GuiState`.
+pub fn GuiState.new() -> GuiState {
+    GuiState {
+        open: false
+        pending_open: false
+        pending_page: .Root
+        pending_side: .Left
+        pending_ticks: 0u8
+        host_seen_open: false
+        open_grace_ticks: 0u8
+        page: .Root
+        any_text_focused: false
+        esc_latched: false
+        open_palette: .None
+        gen_draft: GeneralOptions.defaults()
+        gen_speed_text: "1.00"
+        gen_scale_text: "1.00"
+        gen_bg_text: "#6F505050"
+        mod_side: .Left
+        mod_draft: Vec.new<ModuleConfig>()
+        mod_selected: -1i32
+        edit_index: 0u64
+        edit_draft: ModuleConfig.defaults(.Empty)
+        edit_color_a_text: "#FFFFFF"
+        edit_color_b_text: "#FFFFFF"
+        edit_color_c_text: "#FFFFFF"
+        edit_name_color_text: "#FFFFFF"
+        edit_value_color_text: "#FFFFFF"
+        edit_empty_lines_text: "1"
+        edit_time_format_text: DEFAULT_TIME_FORMAT
+        add_selected: .Empty
+    }
+}
+
+/// Clears all session-only GUI state (prevents ghost screens across world loads and shutdown).
+pub fn GuiState.reset(mut g: GuiState) {
+    g.open = false
+    g.pending_open = false
+    g.pending_page = .Root
+    g.pending_side = .Left
+    g.pending_ticks = 0u8
+    g.host_seen_open = false
+    g.open_grace_ticks = 0u8
+    g.page = .Root
+    g.any_text_focused = false
+    g.esc_latched = false
+    g.open_palette = .None
+    g.mod_draft.clear()
+    g.mod_selected = -1i32
+    g.add_selected = .Empty
+}
+
+/// Opens `GuiState` onto `page` (initializing drafts from `cfg`).
+pub fn GuiState.enter_open(mut g: GuiState, cfg: Config, page: GuiPage, side: Position) {
+    g.open = true
+    g.host_seen_open = false
+    g.open_grace_ticks = 6u8
+    g.any_text_focused = false
+    g.esc_latched = false
+    g.open_palette = .None
+    match page {
+        .General => g.enter_general(cfg.general),
+        .Modules => g.enter_modules(cfg, side),
+        _ => { g.page = .Root },
+    }
+}
+
+/// Initializes the `GeneralOptionsScreen` draft and switches `page` to `.General`.
+pub fn GuiState.enter_general(mut g: GuiState, opts: GeneralOptions) {
+    let s: GeneralOptions = opts.sanitized()
+    g.gen_draft = s
+    g.gen_speed_text = format_f64_fixed(s.animation_speed, 2u32)
+    g.gen_scale_text = format_f64_fixed(s.font_scale, 2u32)
+    g.gen_bg_text = format_hex_argb(s.background_color)
+    g.open_palette = .None
+    g.any_text_focused = false
+    g.page = .General
+}
+
+/// Initializes the `ModulesScreen` draft for `side` and switches `page` to `.Modules`.
+pub fn GuiState.enter_modules(mut g: GuiState, cfg: Config, side: Position) {
+    g.mod_side = if side == Position.Right { .Right } else { .Left }
+    g.mod_draft = if g.mod_side == Position.Right {
+        clone_module_list(cfg.modules_right.view_of())
+    } else {
+        clone_module_list(cfg.modules_left.view_of())
+    }
+    g.mod_selected = -1i32
+    g.open_palette = .None
+    g.any_text_focused = false
+    g.page = .Modules
+}
+
+/// Initializes the `EditModulesScreen` draft for `g.mod_draft[idx]`. Returns `false` if out of range.
+pub fn GuiState.enter_edit_module(mut g: GuiState, idx: u64) -> bool {
+    if idx >= g.mod_draft.len() {
+        return false
+    }
+    let m: ModuleConfig = g.mod_draft[idx].clone()
+    g.edit_index = idx
+    g.sync_edit_texts(m)
+    g.edit_draft = m
+    g.open_palette = .None
+    g.any_text_focused = false
+    g.page = .EditModule
+    true
+}
+
+/// Syncs `EditModulesScreen` text buffers from `m`.
+pub fn GuiState.sync_edit_texts(mut g: GuiState, m: ModuleConfig) {
+    g.edit_color_a_text = format_hex_rgb(m.color_a)
+    g.edit_color_b_text = format_hex_rgb(m.color_b)
+    g.edit_color_c_text = format_hex_rgb(m.color_c)
+    g.edit_name_color_text = format_hex_rgb(m.name_color)
+    g.edit_value_color_text = format_hex_rgb(m.value_color)
+    g.edit_empty_lines_text = "${m.empty_lines}"
+    g.edit_time_format_text = m.time_format.clone()
+}
+
+/// Switches `page` to `.AddModule`, defaulting selection to `.Empty` (matching upstream).
+pub fn GuiState.enter_add_module(mut g: GuiState) {
+    g.add_selected = .Empty
+    g.open_palette = .None
+    g.any_text_focused = false
+    g.page = .AddModule
+}
+
+/// Commits `g.mod_draft` back into `cfg` for `g.mod_side`.
+pub fn GuiState.commit_modules(g: GuiState, mut cfg: Config) {
+    let copied: Vec<ModuleConfig> = clone_module_list(g.mod_draft.view_of())
+    if g.mod_side == Position.Right {
+        cfg.modules_right = copied
+    } else {
+        cfg.modules_left = copied
+    }
+    cfg.sanitize()
+}
+
+/// Swaps two entries in `g.mod_draft` and moves selection to `j`. Returns `true` if swapped.
+pub fn GuiState.swap_modules(mut g: GuiState, i: u64, j: u64) -> bool {
+    let n: u64 = g.mod_draft.len()
+    if i >= n || j >= n || i == j {
+        return false
+    }
+    let a: ModuleConfig = g.mod_draft[i].clone()
+    let b: ModuleConfig = g.mod_draft[j].clone()
+    g.mod_draft[i] = b
+    g.mod_draft[j] = a
+    g.mod_selected = j.to_i32()
+    true
+}
+
+/// Deletes the entry at `idx` from `g.mod_draft` and clears selection (matching upstream).
+pub fn GuiState.delete_module(mut g: GuiState, idx: u64) -> bool {
+    let n: u64 = g.mod_draft.len()
+    if idx >= n {
+        return false
+    }
+    let next: Vec<ModuleConfig> = Vec.with_capacity<ModuleConfig>(n - 1u64)
+    let i: u64 = 0u64
+    while i < n {
+        if i != idx {
+            next.push(g.mod_draft[i].clone())
+        }
+        i += 1u64
+    }
+    g.mod_draft = next
+    g.mod_selected = -1i32
+    true
+}
+
+/// Appends a fresh default `ModuleConfig` for `kind` to `g.mod_draft` (capped at `MAX_MODULES_PER_SIDE`).
+pub fn GuiState.add_module(mut g: GuiState, kind: ModuleKind) -> bool {
+    if g.mod_draft.len() >= MAX_MODULES_PER_SIDE {
+        return false
+    }
+    g.mod_draft.push(ModuleConfig.defaults(kind))
+    g.mod_selected = (g.mod_draft.len() - 1u64).to_i32()
+    true
+}
+
+/// Applies two-step `Escape` semantics:
+/// 1. If a text field is focused, blur it and return `.Consumed`.
+/// 2. If an inline color palette is open, close it and return `.Consumed`.
+/// 3. On a sub-screen, return to its parent (`.Modules` commits & saves like upstream `onClose()`).
+/// 4. On `.Root`, return `.Close`.
+pub fn handle_gui_escape(mut g: GuiState, mut cfg: Config) -> GuiAction needs { marrow.Ui } {
+    if !g.open {
+        return .None
+    }
+    if g.any_text_focused {
+        marrow.Ui.set_focus(0u64)
+        g.any_text_focused = false
+        return .Consumed
+    }
+    if g.open_palette != PaletteSlot.None {
+        g.open_palette = .None
+        return .Consumed
+    }
+    match g.page {
+        .EditModule => {
+            marrow.Ui.set_focus(0u64)
+            g.page = .Modules
+            .Consumed
+        },
+        .AddModule => {
+            g.page = .Modules
+            .Consumed
+        },
+        .General => {
+            marrow.Ui.set_focus(0u64)
+            g.page = .Root
+            .Consumed
+        },
+        .Modules => {
+            g.commit_modules(mut cfg)
+            g.page = .Root
+            .ConsumedAndSave
+        },
+        .Root => .Close,
+    }
+}
+
+/// Returns all 15 `ModuleKind`s sorted alphabetically by their localized display name
+/// (matching upstream `BaseModule.distinctModules()`).
+pub fn sorted_module_kinds() -> Vec<ModuleKind> needs { marrow.Assets } {
+    let kinds: Vec<ModuleKind> = all_module_kinds()
+    let names: Vec<str> = Vec.with_capacity<str>(kinds.len())
+    let i: u64 = 0u64
+    while i < kinds.len() {
+        names.push(module_display_name(kinds[i]))
+        i += 1u64
+    }
+    // Simple deterministic insertion sort over 15 elements.
+    let a: u64 = 1u64
+    while a < kinds.len() {
+        let b: u64 = a
+        while b > 0u64 && std.text.cmp(names[b - 1u64], names[b]) == Ordering.Greater {
+            let tk: ModuleKind = kinds[b - 1u64]
+            let tn: str = names[b - 1u64].clone()
+            let kb: ModuleKind = kinds[b]
+            let nb: str = names[b].clone()
+            kinds[b - 1u64] = kb
+            kinds[b] = tk
+            names[b - 1u64] = nb
+            names[b] = tn
+            b -= 1u64
+        }
+        a += 1u64
+    }
+    kinds
+}
+
+// --- Low-level pixel-art drawing helpers ---
+
+@budget(max_heap_allocs: 0)
+priv fn snap_i(v: f32) -> f32 {
+    std.f32.floor(v)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn pt_in(px: f32, py: f32, r: marrow.Rect) -> bool {
+    px >= r.x && py >= r.y && px < r.x + r.w && py < r.y + r.h
+}
+
+@budget(max_heap_allocs: 0)
+priv fn row_visible(ry: f32, rh: f32, clip: marrow.Rect) -> bool {
+    ry + rh > clip.y && ry < clip.y + clip.h
+}
+
+priv fn fill_rect(r: marrow.Rect, rgba: u32) needs { marrow.Ui } {
+    if !(r.w > 0.0f32) || !(r.h > 0.0f32) || (rgba & 0xFFu32) == 0u32 {
+        return
+    }
+    marrow.Ui.surface(
+        r,
+        marrow.SurfaceStyle {
+            mode: marrow.SURF_SOLID_RECT
+            rgba0: rgba
+            rgba1: 0u32
+            radius_px: 0u8
+            border_half_px: 0u8
+            uv: (0u16, 0u16, 0u16, 0u16)
+            aux: (0u8, 0u8, 0u8, 0u8)
+            flags: 0u8
+        },
+    )
+}
+
+priv fn frame_1px(r: marrow.Rect, rgba: u32) needs { marrow.Ui } {
+    fill_rect(marrow.rect(r.x, r.y, r.w, 1.0f32), rgba)
+    fill_rect(marrow.rect(r.x, r.y + r.h - 1.0f32, r.w, 1.0f32), rgba)
+    fill_rect(marrow.rect(r.x, r.y, 1.0f32, r.h), rgba)
+    fill_rect(marrow.rect(r.x + r.w - 1.0f32, r.y, 1.0f32, r.h), rgba)
+}
+
+priv fn draw_swatch(r: marrow.Rect, rgba: u32, with_alpha: bool, highlighted: bool) needs { marrow.Ui } {
+    let ix: f32 = r.x + 1.0f32
+    let iy: f32 = r.y + 1.0f32
+    let iw: f32 = r.w - 2.0f32
+    let ih: f32 = r.h - 2.0f32
+    if with_alpha && iw > 0.0f32 && ih > 0.0f32 {
+        let cell: f32 = 4.0f32
+        let cy: f32 = 0.0f32
+        let row: u32 = 0u32
+        while cy < ih {
+            let ch: f32 = if cy + cell > ih { ih - cy } else { cell }
+            let cx: f32 = 0.0f32
+            let col: u32 = 0u32
+            while cx < iw {
+                let cw: f32 = if cx + cell > iw { iw - cx } else { cell }
+                let cc: u32 = if ((row + col) & 1u32) == 0u32 { COL_CHECKER_A } else { COL_CHECKER_B }
+                fill_rect(marrow.rect(ix + cx, iy + cy, cw, ch), cc)
+                cx += cell
+                col += 1u32
+            }
+            cy += cell
+            row += 1u32
+        }
+    }
+    fill_rect(marrow.rect(ix, iy, iw, ih), rgba)
+    frame_1px(r, if highlighted { COL_WHITE } else { COL_SWATCH_BORDER })
+    if !highlighted && r.w >= 6.0f32 && r.h >= 6.0f32 {
+        fill_rect(marrow.rect(r.x + 1.0f32, r.y + 1.0f32, r.w - 2.0f32, 1.0f32), 0xFFFF_FF28u32)
+    }
+}
+
+/// Draws a crisp stepped pixel-art up or down triangle button (zero Mojang sprites).
+priv fn draw_arrow_button(id: str, r: marrow.Rect, up: bool, enabled: bool, show_bg: bool) -> bool needs { marrow.Ui } {
+    let label: str = if up { "Move Up" } else { "Move Down" }
+    let inter: marrow.Interaction = marrow.Ui.sense_ex(id, marrow.UiRole.Button, label, 0.0f32, false, enabled, r)
+    let hovered: bool = enabled && inter.hovered
+    if show_bg || hovered {
+        fill_rect(r, if hovered { 0x3A3E_46FFu32 } else { COL_ARROW_BG })
+        frame_1px(r, if hovered { COL_SWATCH_HI } else { 0x1213_16FFu32 })
+    }
+    let col: u32 = if !enabled {
+        COL_ARROW_DISABLED
+    } else if hovered {
+        COL_ARROW_HOVER
+    } else {
+        COL_ARROW_IDLE
+    }
+    let cx: f32 = snap_i(r.x + r.w * 0.5f32)
+    let cy: f32 = snap_i(r.y + (r.h - 5.0f32) * 0.5f32)
+    // 5-row stepped pixel triangle: widths 1, 3, 5, 7, 9 (or 4-row 1, 3, 5, 7).
+    let step: u32 = 0u32
+    while step < 4u32 {
+        let s: f32 = step.to_f32()
+        let w: f32 = 1.0f32 + s * 2.0f32
+        let py: f32 = if up { cy + s } else { cy + 3.0f32 - s }
+        fill_rect(marrow.rect(cx - s - 0.0f32, py, w, 1.0f32), col)
+        step += 1u32
+    }
+    enabled && inter.clicked
+}
+
+/// Builds the live colored preview `StyledLine` for a `ModuleConfig` (matching `ModuleListWidget.extractContent`).
+pub fn module_preview_line(m: ModuleConfig) -> StyledLine {
+    let line: StyledLine = StyledLine.empty()
+    match m.kind {
+        .Coords => {
+            line.push("X", m.color_a)
+            line.push("Y", m.color_b)
+            line.push("Z", m.color_c)
+            line.push(": ", m.name_color)
+            line.push("100 ", m.color_a)
+            line.push("200 ", m.color_b)
+            line.push("300", m.color_c)
+        },
+        .Fps => {
+            line.push("60 fps  ", m.color_a)
+            line.push("40 fps  ", m.color_b)
+            line.push("10 fps", m.color_c)
+        },
+        .Empty => {
+            let n: u32 = clamp_u32(m.empty_lines, MIN_EMPTY_LINES, MAX_EMPTY_LINES)
+            if n == 1u32 {
+                line.push("(1 blank line)", MC_GRAY)
+            } else {
+                line.push("(${n} blank lines)", MC_GRAY)
+            }
+        },
+        _ => {
+            line.push("Name: ", m.name_color)
+            line.push("Value", m.value_color)
+        },
+    }
+    line
+}
+
+priv fn draw_styled_line_at(id: str, line: StyledLine, x: f32, y: f32, shadow: bool) needs { marrow.Ui } {
+    let flags: u8 = marrow.GLYPH_FLAG_NO_NODE | (if shadow { marrow.GLYPH_FLAG_SHADOW } else { 0u8 })
+    let pen: f32 = snap_i(x)
+    let sy: f32 = snap_i(y)
+    let i: u64 = 0u64
+    while i < line.spans.len() {
+        let sp: TextSpan = line.spans[i].clone()
+        if sp.text.len() > 0u64 {
+            marrow.Ui.glyph_run(id, sp.text, pen, sy, 0u8, 1.0f32, rgb_to_rgba(sp.rgb), flags)
+            let w: f32 = marrow.Ui.measure_text(sp.text, 0u8, 1.0f32, 0u8)
+            if std.f32.is_finite(w) && w > 0.0f32 {
+                pen += w
+            }
+        }
+        i += 1u64
+    }
+}
+
+priv fn draw_text_plain(id: str, text: str, x: f32, y: f32, rgba: u32, shadow: bool) needs { marrow.Ui } {
+    let flags: u8 = marrow.GLYPH_FLAG_NO_NODE | (if shadow { marrow.GLYPH_FLAG_SHADOW } else { 0u8 })
+    marrow.Ui.glyph_run(id, text, snap_i(x), snap_i(y), 0u8, 1.0f32, rgba, flags)
+}
+
+priv fn setup_scroll(
+    th: kit_vanilla.VanillaTheme,
+    scroll_id: str,
+    bar_id: str,
+    inner: marrow.Rect,
+    content_h: f32,
+    step_px: f32,
+) -> (marrow.Rect, f32) needs { marrow.Ui } {
+    if content_h > inner.h {
+        let list_r: marrow.Rect = marrow.rect(inner.x, inner.y, inner.w - GUI_SCROLLBAR_W - 2.0f32, inner.h)
+        let wheel_y: f32 = marrow.Ui.scroll_offset(scroll_id, inner, content_h, inner.h, step_px)
+        let track_r: marrow.Rect = marrow.rect(inner.x + inner.w - GUI_SCROLLBAR_W, inner.y, GUI_SCROLLBAR_W, inner.h)
+        let next_y: f32 = kit_vanilla.mc_scrollbar_sdk(th, bar_id, track_r, inner.h, content_h, wheel_y)
+        if next_y != wheel_y {
+            marrow.Ui.set_scroll_offset(scroll_id, next_y)
+        }
+        (list_r, next_y)
+    } else {
+        marrow.Ui.set_scroll_offset(scroll_id, 0.0f32)
+        (inner, 0.0f32)
+    }
+}
+
+priv fn draw_palette_row(id_prefix: str, x: f32, y: f32, w: f32, current_rgb: u32) -> Option<u32> needs { marrow.Ui } {
+    let cell: f32 = 12.0f32
+    let gap: f32 = 2.0f32
+    let total_w: f32 = 16.0f32 * cell + 15.0f32 * gap
+    let start_x: f32 = if w > total_w + 4.0f32 { snap_i(x + w - total_w - 2.0f32) } else { snap_i(x + 2.0f32) }
+    fill_rect(marrow.rect(start_x - 2.0f32, y, total_w + 4.0f32, 16.0f32), 0x1617_1BFFu32)
+    frame_1px(marrow.rect(start_x - 2.0f32, y, total_w + 4.0f32, 16.0f32), 0x4548_50FFu32)
+    let picked: Option<u32> = .None
+    let i: u32 = 0u32
+    while i < 16u32 {
+        let rgb: u32 = mc_palette_rgb(i)
+        let sr: marrow.Rect = marrow.rect(start_x + i.to_f32() * (cell + gap), y + 2.0f32, cell, cell)
+        let cid: str = "${id_prefix}.p${i}"
+        let inter: marrow.Interaction = marrow.Ui.sense(cid, marrow.UiRole.Button, format_hex_rgb(rgb), sr)
+        let hi: bool = inter.hovered || mask_rgb(current_rgb) == rgb
+        draw_swatch(sr, rgb_to_rgba(rgb), false, hi)
+        if inter.clicked {
+            picked = .Some(rgb)
+        }
+        i += 1u32
+    }
+    picked
+}
+
+priv struct TooltipReq {
+    priv active: bool
+    priv title: str
+    priv body: str
+}
+
+priv fn TooltipReq.none() -> TooltipReq {
+    TooltipReq { active: false, title: "", body: "" }
+}
+
+priv fn render_color_row(
+    th: kit_vanilla.VanillaTheme,
+    id: str,
+    label: str,
+    tip_key: str,
+    r: marrow.Rect,
+    list_r: marrow.Rect,
+    mx: f32,
+    my: f32,
+    in_list: bool,
+    with_alpha: bool,
+    default_val: u32,
+    slot: PaletteSlot,
+    mut val: u32,
+    mut text_buf: str,
+    mut open_palette: PaletteSlot,
+    mut any_focused: bool,
+    mut tip: TooltipReq,
+) needs { marrow.Ui, marrow.Assets } {
+    if !row_visible(r.y, r.h, list_r) {
+        return
+    }
+    let hovered: bool = in_list && pt_in(mx, my, r)
+    if hovered {
+        fill_rect(r, COL_ROW_HOVER)
+    }
+    let reset_w: f32 = 18.0f32
+    let box_w: f32 = if with_alpha { 76.0f32 } else { 64.0f32 }
+    let sw_sz: f32 = 16.0f32
+    let gap: f32 = 3.0f32
+    let ctrl_y: f32 = snap_i(r.y + (r.h - 16.0f32) * 0.5f32)
+
+    let reset_r: marrow.Rect = marrow.rect(r.x + r.w - reset_w, ctrl_y, reset_w, 16.0f32)
+    let box_r: marrow.Rect = marrow.rect(reset_r.x - gap - box_w, ctrl_y, box_w, 16.0f32)
+    let sw_r: marrow.Rect = marrow.rect(box_r.x - gap - sw_sz, ctrl_y, sw_sz, sw_sz)
+
+    draw_text_plain("${id}.lbl", label, r.x + 2.0f32, snap_i(r.y + (r.h - 8.0f32) * 0.5f32), COL_WHITE, true)
+
+    let sw_inter: marrow.Interaction = marrow.Ui.sense("${id}.swatch", marrow.UiRole.Button, label, sw_r)
+    let sw_rgba: u32 = if with_alpha { argb_to_rgba(val) } else { rgb_to_rgba(val) }
+    draw_swatch(sw_r, sw_rgba, with_alpha, sw_inter.hovered || open_palette == slot)
+    if sw_inter.clicked {
+        open_palette = if open_palette == slot { .None } else { slot }
+    }
+
+    let ph: str = if with_alpha { "#AARRGGBB" } else { "#RRGGBB" }
+    let max_b: u32 = if with_alpha { 10u32 } else { 8u32 }
+    let res: marrow.InputResult = marrow.Ui.text_edit("${id}.hex", text_buf, ph, max_b, box_r, 0u8)
+    if res.focused {
+        any_focused = true
+    }
+    if res.changed {
+        text_buf = res.value.clone()
+        let parsed: Option<u32> = if with_alpha { parse_hex_argb(text_buf) } else { parse_hex_rgb(text_buf) }
+        if parsed is .Some(pv) {
+            val = pv
+        }
+    }
+    let valid_now: bool = if with_alpha { parse_hex_argb(text_buf).is_some() } else { parse_hex_rgb(text_buf).is_some() }
+    if !valid_now {
+        frame_1px(box_r, COL_ERR_RED)
+    }
+
+    let can_reset: bool = val != default_val || !valid_now
+    if kit_vanilla.mc_button_sdk(th, "${id}.reset", "R", can_reset, reset_r) {
+        val = default_val
+        text_buf = if with_alpha { format_hex_argb(default_val) } else { format_hex_rgb(default_val) }
+    }
+
+    if hovered && mx < sw_r.x {
+        tip.active = true
+        tip.title = label.clone()
+        tip.body = tr(tip_key)
+    }
+}
+
+/// Renders the active BetterF3 config screen and returns any requested persistence/close action.
+pub fn render_config_gui(mut g: GuiState, mut cfg: Config) -> GuiAction needs { marrow.Ui, marrow.Input, marrow.Assets } {
+    let (vw, vh): (f32, f32) = marrow.Ui.viewport()
+    if !std.f32.is_finite(vw) || !std.f32.is_finite(vh) || vw < 180.0f32 || vh < 120.0f32 {
+        return .None
+    }
+    let th: kit_vanilla.VanillaTheme = kit_vanilla.VanillaTheme.dark()
+
+    // Full-viewport translucent backdrop capturing pointer input (no world click-through).
+    let full_r: marrow.Rect = marrow.rect(0.0f32, 0.0f32, vw, vh)
+    marrow.Ui.push_layer(marrow.UiLayer.Popover)
+    fill_rect(full_r, GUI_BACKDROP_RGBA)
+    let _bg: marrow.Interaction = marrow.Ui.sense("betterf3.gui.backdrop", marrow.UiRole.Panel, "", full_r)
+    marrow.Ui.capture_mouse()
+
+    let (mx, my): (f32, f32) = marrow.Input.mouse_pos()
+    let tip: TooltipReq = TooltipReq.none()
+    let any_focused: bool = false
+
+    let action: GuiAction = match g.page {
+        .Root => render_root_page(th, vw, vh, mut g, mut cfg),
+        .General => render_general_page(th, vw, vh, mx, my, mut g, mut cfg, mut any_focused, mut tip),
+        .Modules => render_modules_page(th, vw, vh, mx, my, mut g, mut cfg),
+        .EditModule => render_edit_module_page(th, vw, vh, mx, my, mut g, mut cfg, mut any_focused, mut tip),
+        .AddModule => render_add_module_page(th, vw, vh, mx, my, mut g, mut cfg),
+    }
+
+    g.any_text_focused = any_focused
+
+    if tip.active && tip.body.len() > 0u64 {
+        let wrapped: Vec<str> = wrap_tooltip_text(tip.body, GUI_TOOLTIP_WRAP)
+        kit_vanilla.mc_tooltip_themed_sdk(th, "betterf3.gui.tooltip", tip.title, wrapped.view_of())
+    }
+
+    marrow.Ui.pop_layer()
+    action
+}
+
+// --- 1. ModConfigScreen ---
+
+priv fn render_root_page(
+    th: kit_vanilla.VanillaTheme,
+    vw: f32,
+    vh: f32,
+    mut g: GuiState,
+    mut cfg: Config,
+) -> GuiAction needs { marrow.Ui, marrow.Assets } {
+    let pw: f32 = snap_i(math.clamp_f32(vw - 24.0f32, 220.0f32, 300.0f32))
+    let ph: f32 = snap_i(math.clamp_f32(vh - 24.0f32, 140.0f32, 160.0f32))
+    let px: f32 = snap_i((vw - pw) * 0.5f32)
+    let py: f32 = snap_i((vh - ph) * 0.5f32)
+    let panel_r: marrow.Rect = marrow.rect(px, py, pw, ph)
+    marrow.Ui.r#region("betterf3.root.region", panel_r, true)
+
+    let title_mod: str = tr("config.betterf3.title")
+    let title_cfg: str = tr("config.betterf3.title.config")
+    kit_vanilla.container_panel_sdk(th, "betterf3.root.panel", "${title_mod} - ${title_cfg}", panel_r)
+
+    let ix: f32 = px + GUI_PAD
+    let iw: f32 = pw - GUI_PAD * 2.0f32
+    let gap: f32 = 6.0f32
+
+    let gen_r: marrow.Rect = marrow.rect(ix, py + 26.0f32, iw, 20.0f32)
+    if kit_vanilla.mc_button_sdk(th, "betterf3.root.general", tr("config.betterf3.general_settings"), true, gen_r) {
+        g.enter_general(cfg.general)
+        return .None
+    }
+
+    let half_w: f32 = snap_i((iw - gap) * 0.5f32)
+    let left_lbl: str = tr("config.betterf3.order_left_button")
+    let right_lbl: str = tr("config.betterf3.order_right_button")
+    let lc: u64 = cfg.modules_left.len()
+    let rc: u64 = cfg.modules_right.len()
+    let left_r: marrow.Rect = marrow.rect(ix, py + 52.0f32, half_w, 20.0f32)
+    let right_r: marrow.Rect = marrow.rect(ix + iw - half_w, py + 52.0f32, half_w, 20.0f32)
+    if kit_vanilla.mc_button_sdk(th, "betterf3.root.left", "${left_lbl} (${lc})", true, left_r) {
+        g.enter_modules(cfg, .Left)
+        return .None
+    }
+    if kit_vanilla.mc_button_sdk(th, "betterf3.root.right", "${right_lbl} (${rc})", true, right_r) {
+        g.enter_modules(cfg, .Right)
+        return .None
+    }
+
+    // Recessed summary strip showing current live config state (zero fake telemetry).
+    let info_r: marrow.Rect = marrow.rect(ix, py + 80.0f32, iw, 42.0f32)
+    let info_in: marrow.Rect = kit_vanilla.mc_list_well_sdk(th, "betterf3.root.summary", info_r)
+    let status_s: str = if cfg.general.disable_mod { "Disabled (vanilla F3)" } else { "Enabled" }
+    let status_c: u32 = if cfg.general.disable_mod { COL_ERR_RED } else { rgb_to_rgba(MC_GREEN) }
+    let sc_s: str = format_f64_fixed(cfg.general.font_scale, 2u32)
+    let anim_s: str = if cfg.general.animations {
+        let sp_s: str = format_f64_fixed(cfg.general.animation_speed, 2u32)
+        "On (${sp_s}x)"
+    } else {
+        "Off"
+    }
+    draw_text_plain("betterf3.root.s1a", "Status: ", info_in.x + 6.0f32, info_in.y + 6.0f32, COL_MUTED_TEXT, true)
+    let sw1: f32 = marrow.Ui.measure_text("Status: ", 0u8, 1.0f32, 0u8)
+    draw_text_plain("betterf3.root.s1b", status_s, info_in.x + 6.0f32 + sw1, info_in.y + 6.0f32, status_c, true)
+    draw_text_plain("betterf3.root.s2", "Scale: ${sc_s}x   Anim: ${anim_s}", info_in.x + 6.0f32, info_in.y + 20.0f32, COL_MUTED_TEXT, true)
+
+    let bg_sw: marrow.Rect = marrow.rect(info_in.x + info_in.w - 20.0f32, info_in.y + 11.0f32, 14.0f32, 14.0f32)
+    draw_swatch(bg_sw, argb_to_rgba(cfg.general.background_color), true, false)
+
+    // Footer: Reset All + Done.
+    let fy: f32 = py + ph - 26.0f32
+    let reset_w: f32 = 84.0f32
+    let reset_r: marrow.Rect = marrow.rect(ix, fy, reset_w, 18.0f32)
+    let done_r: marrow.Rect = marrow.rect(ix + reset_w + gap, fy, iw - reset_w - gap, 18.0f32)
+    let can_reset: bool = !cfg.is_default()
+    if kit_vanilla.mc_button_sdk(th, "betterf3.root.reset", "Reset All", can_reset, reset_r) {
+        cfg = Config.defaults()
+        return .SaveConfig
+    }
+    if kit_vanilla.mc_button_sdk(th, "betterf3.root.done", tr("config.betterf3.modules.done_button"), true, done_r) {
+        return .Close
+    }
+    .None
+}
+
+// --- 2. GeneralOptionsScreen ---
+
+priv fn render_gen_toggle(
+    th: kit_vanilla.VanillaTheme,
+    id: str,
+    label_key: str,
+    tip_key: str,
+    r: marrow.Rect,
+    list_r: marrow.Rect,
+    mx: f32,
+    my: f32,
+    in_list: bool,
+    cur: bool,
+    mut tip: TooltipReq,
+) -> bool needs { marrow.Ui, marrow.Assets } {
+    if !row_visible(r.y, r.h, list_r) {
+        return cur
+    }
+    let lbl: str = tr(label_key)
+    let next: bool = kit_vanilla.mc_toggle_sdk(th, id, lbl, cur, r)
+    if in_list && pt_in(mx, my, r) {
+        tip.active = true
+        tip.title = lbl
+        tip.body = tr(tip_key)
+    }
+    next
+}
+
+priv fn render_gen_number_row(
+    th: kit_vanilla.VanillaTheme,
+    id: str,
+    label_key: str,
+    tip_key: str,
+    r: marrow.Rect,
+    list_r: marrow.Rect,
+    mx: f32,
+    my: f32,
+    in_list: bool,
+    lo: f64,
+    hi: f64,
+    step: f32,
+    default_val: f64,
+    mut val: f64,
+    mut text_buf: str,
+    mut any_focused: bool,
+    mut tip: TooltipReq,
+) needs { marrow.Ui, marrow.Assets } {
+    if !row_visible(r.y, r.h, list_r) {
+        return
+    }
+    let hovered: bool = in_list && pt_in(mx, my, r)
+    if hovered {
+        fill_rect(r, COL_ROW_HOVER)
+    }
+    let lbl: str = tr(label_key)
+    let reset_w: f32 = 18.0f32
+    let box_w: f32 = 44.0f32
+    let gap: f32 = 3.0f32
+    let slider_w: f32 = snap_i(math.clamp_f32(r.w - 118.0f32 - box_w - reset_w - gap * 3.0f32, 60.0f32, 136.0f32))
+    let cy: f32 = snap_i(r.y + (r.h - 16.0f32) * 0.5f32)
+
+    let reset_r: marrow.Rect = marrow.rect(r.x + r.w - reset_w, cy, reset_w, 16.0f32)
+    let box_r: marrow.Rect = marrow.rect(reset_r.x - gap - box_w, cy, box_w, 16.0f32)
+    let slider_r: marrow.Rect = marrow.rect(box_r.x - gap - slider_w, cy, slider_w, 16.0f32)
+
+    draw_text_plain("${id}.lbl", lbl, r.x + 2.0f32, snap_i(r.y + (r.h - 8.0f32) * 0.5f32), COL_WHITE, true)
+
+    let cur_f: f32 = val.to_f32()
+    let next_f: f32 = kit_vanilla.mc_slider_sdk(th, "${id}.slider", "", cur_f, lo.to_f32(), hi.to_f32(), step, slider_r)
+    if std.f32.abs(next_f - cur_f) > 0.0005f32 {
+        val = clamp_f64_finite(next_f.to_f64(), lo, hi, default_val)
+        text_buf = format_f64_fixed(val, 2u32)
+    }
+
+    let res: marrow.InputResult = marrow.Ui.text_edit("${id}.input", text_buf, "1.00", 8u32, box_r, 0u8)
+    if res.focused {
+        any_focused = true
+    }
+    if res.changed {
+        text_buf = res.value.clone()
+        let parsed: Option<f64> = try { .Some(std.num.parse_f64(text_buf.trim())?) } catch { std.Malformed { .. } => .None }
+        if parsed is .Some(pv) {
+            if std.f64.is_finite(pv) && pv >= lo && pv <= hi {
+                val = pv
+            }
+        }
+    }
+    let parsed_now: Option<f64> = try { .Some(std.num.parse_f64(text_buf.trim())?) } catch { std.Malformed { .. } => .None }
+    let valid_now: bool = match parsed_now {
+        .Some(pv) => std.f64.is_finite(pv) && pv >= lo && pv <= hi,
+        .None => false,
+    }
+    if !valid_now {
+        frame_1px(box_r, COL_ERR_RED)
+    }
+
+    let can_reset: bool = std.f64.abs(val - default_val) > 0.001f64 || !valid_now
+    if kit_vanilla.mc_button_sdk(th, "${id}.reset", "R", can_reset, reset_r) {
+        val = default_val
+        text_buf = format_f64_fixed(default_val, 2u32)
+    }
+
+    if hovered && mx < slider_r.x {
+        tip.active = true
+        tip.title = lbl
+        tip.body = tr(tip_key)
+    }
+}
+
+priv fn render_general_page(
+    th: kit_vanilla.VanillaTheme,
+    vw: f32,
+    vh: f32,
+    mx: f32,
+    my: f32,
+    mut g: GuiState,
+    mut cfg: Config,
+    mut any_focused: bool,
+    mut tip: TooltipReq,
+) -> GuiAction needs { marrow.Ui, marrow.Assets } {
+    let pw: f32 = snap_i(math.clamp_f32(vw - 24.0f32, 260.0f32, 360.0f32))
+    let ph: f32 = snap_i(math.clamp_f32(vh - 24.0f32, 160.0f32, 304.0f32))
+    let px: f32 = snap_i((vw - pw) * 0.5f32)
+    let py: f32 = snap_i((vh - ph) * 0.5f32)
+    let panel_r: marrow.Rect = marrow.rect(px, py, pw, ph)
+    marrow.Ui.r#region("betterf3.gen.region", panel_r, true)
+
+    let title: str = tr("config.betterf3.general_settings")
+    kit_vanilla.container_panel_sdk(th, "betterf3.gen.panel", title, panel_r)
+
+    let well_r: marrow.Rect = marrow.rect(px + GUI_PAD, py + GUI_HEADER_H, pw - GUI_PAD * 2.0f32, ph - GUI_HEADER_H - GUI_FOOTER_H)
+    let inner: marrow.Rect = kit_vanilla.mc_list_well_sdk(th, "betterf3.gen.well", well_r)
+
+    let tog_h: f32 = 18.0f32
+    let ctl_h: f32 = 22.0f32
+    let pal_h: f32 = if g.open_palette == PaletteSlot.Background { 20.0f32 } else { 0.0f32 }
+    let content_h: f32 = 12.0f32 * tog_h + 3.0f32 * ctl_h + pal_h + 8.0f32
+    let (list_r, scroll_y): (marrow.Rect, f32) = setup_scroll(th, "betterf3.gen.scroll", "betterf3.gen.bar", inner, content_h, 18.0f32)
+    let in_list: bool = pt_in(mx, my, list_r)
+
+    marrow.Ui.push_clip(list_r)
+    let rx: f32 = snap_i(list_r.x + 4.0f32)
+    let rw: f32 = snap_i(list_r.w - 8.0f32)
+    let y: f32 = snap_i(list_r.y + 3.0f32 - scroll_y)
+
+    g.gen_draft.disable_mod = render_gen_toggle(th, "betterf3.gen.disable_mod", "config.betterf3.disable", "config.betterf3.disable.tooltip", marrow.rect(rx, y, rw, tog_h), list_r, mx, my, in_list, g.gen_draft.disable_mod, mut tip)
+    y += tog_h
+    g.gen_draft.auto_start = render_gen_toggle(th, "betterf3.gen.auto_start", "config.betterf3.auto_start", "config.betterf3.auto_start.tooltip", marrow.rect(rx, y, rw, tog_h), list_r, mx, my, in_list, g.gen_draft.auto_start, mut tip)
+    y += tog_h
+    g.gen_draft.space_modules = render_gen_toggle(th, "betterf3.gen.space_modules", "config.betterf3.space_modules", "config.betterf3.space_modules.tooltip", marrow.rect(rx, y, rw, tog_h), list_r, mx, my, in_list, g.gen_draft.space_modules, mut tip)
+    y += tog_h
+    g.gen_draft.performance_optimizations = render_gen_toggle(th, "betterf3.gen.perf_opt", "config.betterf3.performance_optimizations", "config.betterf3.performance_optimizations.tooltip", marrow.rect(rx, y, rw, tog_h), list_r, mx, my, in_list, g.gen_draft.performance_optimizations, mut tip)
+    y += tog_h
+    g.gen_draft.shadow_text = render_gen_toggle(th, "betterf3.gen.shadow_text", "config.betterf3.shadow_text", "config.betterf3.shadow_text.tooltip", marrow.rect(rx, y, rw, tog_h), list_r, mx, my, in_list, g.gen_draft.shadow_text, mut tip)
+    y += tog_h
+    g.gen_draft.animations = render_gen_toggle(th, "betterf3.gen.animations", "config.betterf3.animations", "config.betterf3.animations.tooltip", marrow.rect(rx, y, rw, tog_h), list_r, mx, my, in_list, g.gen_draft.animations, mut tip)
+    y += tog_h
+
+    render_gen_number_row(th, "betterf3.gen.anim_speed", "config.betterf3.animationSpeed", "config.betterf3.animationSpeed.tooltip", marrow.rect(rx, y, rw, ctl_h), list_r, mx, my, in_list, MIN_ANIMATION_SPEED, MAX_ANIMATION_SPEED, 0.05f32, 1.0f64, mut g.gen_draft.animation_speed, mut g.gen_speed_text, mut any_focused, mut tip)
+    y += ctl_h
+    render_gen_number_row(th, "betterf3.gen.font_scale", "config.betterf3.fontScale", "config.betterf3.fontScale.tooltip", marrow.rect(rx, y, rw, ctl_h), list_r, mx, my, in_list, MIN_FONT_SCALE, MAX_FONT_SCALE, 0.05f32, 1.0f64, mut g.gen_draft.font_scale, mut g.gen_scale_text, mut any_focused, mut tip)
+    y += ctl_h
+
+    render_color_row(
+        th, "betterf3.gen.bg_color", tr("config.betterf3.color.background"), "config.betterf3.color.background.tooltip",
+        marrow.rect(rx, y, rw, ctl_h), list_r, mx, my, in_list,
+        true, DEFAULT_BACKGROUND_ARGB, .Background,
+        mut g.gen_draft.background_color, mut g.gen_bg_text, mut g.open_palette, mut any_focused, mut tip,
+    )
+    y += ctl_h
+    if g.open_palette == PaletteSlot.Background {
+        if row_visible(y, 18.0f32, list_r) {
+            if draw_palette_row("betterf3.gen.bg_pal", rx, y + 1.0f32, rw, g.gen_draft.background_color) is .Some(rgb) {
+                let keep_a: u32 = g.gen_draft.background_color & 0xFF00_0000u32
+                let alpha: u32 = if keep_a == 0u32 { 0x6F00_0000u32 } else { keep_a }
+                g.gen_draft.background_color = alpha | mask_rgb(rgb)
+                g.gen_bg_text = format_hex_argb(g.gen_draft.background_color)
+            }
+        }
+        y += 20.0f32
+    }
+
+    g.gen_draft.hide_debug_crosshair = render_gen_toggle(th, "betterf3.gen.hide_crosshair", "config.betterf3.debug_crosshair", "config.betterf3.debug_crosshair.tooltip", marrow.rect(rx, y, rw, tog_h), list_r, mx, my, in_list, g.gen_draft.hide_debug_crosshair, mut tip)
+    y += tog_h
+    g.gen_draft.hide_sidebar = render_gen_toggle(th, "betterf3.gen.hide_sidebar", "config.betterf3.sidebar", "config.betterf3.sidebar.tooltip", marrow.rect(rx, y, rw, tog_h), list_r, mx, my, in_list, g.gen_draft.hide_sidebar, mut tip)
+    y += tog_h
+    g.gen_draft.hide_bossbar = render_gen_toggle(th, "betterf3.gen.hide_bossbar", "config.betterf3.bossbar", "config.betterf3.bossbar.tooltip", marrow.rect(rx, y, rw, tog_h), list_r, mx, my, in_list, g.gen_draft.hide_bossbar, mut tip)
+    y += tog_h
+    g.gen_draft.always_show_profiler = render_gen_toggle(th, "betterf3.gen.always_profiler", "config.betterf3.always_enable_profiler", "config.betterf3.always_enable_profiler.tooltip", marrow.rect(rx, y, rw, tog_h), list_r, mx, my, in_list, g.gen_draft.always_show_profiler, mut tip)
+    y += tog_h
+
+    let prev_tps: bool = g.gen_draft.always_show_tps
+    let next_tps: bool = render_gen_toggle(th, "betterf3.gen.always_tps", "config.betterf3.always_enable_tps_graph", "config.betterf3.always_enable_tps_graph.tooltip_new", marrow.rect(rx, y, rw, tog_h), list_r, mx, my, in_list, prev_tps, mut tip)
+    if next_tps != prev_tps {
+        g.gen_draft.set_always_show_tps(next_tps)
+    }
+    y += tog_h
+
+    let prev_ping: bool = g.gen_draft.always_show_ping
+    let next_ping: bool = render_gen_toggle(th, "betterf3.gen.always_ping", "config.betterf3.always_enable_ping_graph", "config.betterf3.always_enable_ping_graph.tooltip", marrow.rect(rx, y, rw, tog_h), list_r, mx, my, in_list, prev_ping, mut tip)
+    if next_ping != prev_ping {
+        g.gen_draft.set_always_show_ping(next_ping)
+    }
+    marrow.Ui.pop_clip()
+
+    // Footer: Reset, Cancel, Done.
+    let fy: f32 = py + ph - 24.0f32
+    let reset_r: marrow.Rect = marrow.rect(px + GUI_PAD, fy, 64.0f32, 18.0f32)
+    let done_r: marrow.Rect = marrow.rect(px + pw - GUI_PAD - 76.0f32, fy, 76.0f32, 18.0f32)
+    let cancel_r: marrow.Rect = marrow.rect(done_r.x - 4.0f32 - 68.0f32, fy, 68.0f32, 18.0f32)
+
+    let can_reset: bool = g.gen_draft != GeneralOptions.defaults()
+    if kit_vanilla.mc_button_sdk(th, "betterf3.gen.reset", "Reset", can_reset, reset_r) {
+        g.enter_general(GeneralOptions.defaults())
+        return .None
+    }
+    if kit_vanilla.mc_button_sdk(th, "betterf3.gen.cancel", "Cancel", true, cancel_r) {
+        marrow.Ui.set_focus(0u64)
+        any_focused = false
+        g.open_palette = .None
+        g.page = .Root
+        return .None
+    }
+    if kit_vanilla.mc_button_sdk(th, "betterf3.gen.done", tr("config.betterf3.modules.done_button"), true, done_r) {
+        marrow.Ui.set_focus(0u64)
+        any_focused = false
+        g.open_palette = .None
+        cfg.general = g.gen_draft.sanitized()
+        g.page = .Root
+        return .SaveConfig
+    }
+    .None
+}
+
+// --- 3. ModulesScreen ---
+
+priv fn render_modules_page(
+    th: kit_vanilla.VanillaTheme,
+    vw: f32,
+    vh: f32,
+    mx: f32,
+    my: f32,
+    mut g: GuiState,
+    mut cfg: Config,
+) -> GuiAction needs { marrow.Ui, marrow.Assets } {
+    let pw: f32 = snap_i(math.clamp_f32(vw - 24.0f32, 260.0f32, 344.0f32))
+    let ph: f32 = snap_i(math.clamp_f32(vh - 24.0f32, 170.0f32, 304.0f32))
+    let px: f32 = snap_i((vw - pw) * 0.5f32)
+    let py: f32 = snap_i((vh - ph) * 0.5f32)
+    let panel_r: marrow.Rect = marrow.rect(px, py, pw, ph)
+    marrow.Ui.r#region("betterf3.mods.region", panel_r, true)
+
+    let side_lbl: str = if g.mod_side == Position.Right {
+        tr("config.betterf3.right_modules")
+    } else {
+        tr("config.betterf3.left_modules")
+    }
+    let count: u64 = g.mod_draft.len()
+    kit_vanilla.container_panel_sdk(th, "betterf3.mods.panel", "${side_lbl} (${count})", panel_r)
+
+    let footer_h: f32 = 48.0f32
+    let well_r: marrow.Rect = marrow.rect(px + GUI_PAD, py + GUI_HEADER_H, pw - GUI_PAD * 2.0f32, ph - GUI_HEADER_H - footer_h)
+    let inner: marrow.Rect = kit_vanilla.mc_list_well_sdk(th, "betterf3.mods.well", well_r)
+
+    let row_h: f32 = 30.0f32
+    let content_h: f32 = count.to_f32() * row_h + 4.0f32
+    let scroll_id: str = if g.mod_side == Position.Right { "betterf3.mods.scroll_r" } else { "betterf3.mods.scroll_l" }
+    let (list_r, scroll_y): (marrow.Rect, f32) = setup_scroll(th, scroll_id, "betterf3.mods.bar", inner, content_h, 30.0f32)
+    let in_list: bool = pt_in(mx, my, list_r)
+
+    let pending_swap_a: i32 = -1i32
+    let pending_swap_b: i32 = -1i32
+
+    marrow.Ui.push_clip(list_r)
+    if count == 0u64 {
+        draw_text_plain("betterf3.mods.empty", "No modules in this column.", list_r.x + 10.0f32, list_r.y + 12.0f32, COL_MUTED_TEXT, true)
+    }
+    let i: u64 = 0u64
+    while i < count {
+        let ry: f32 = snap_i(list_r.y + 2.0f32 + i.to_f32() * row_h - scroll_y)
+        if row_visible(ry, row_h, list_r) {
+            let rr: marrow.Rect = marrow.rect(list_r.x + 2.0f32, ry, list_r.w - 4.0f32, row_h - 2.0f32)
+            let is_sel: bool = g.mod_selected == i.to_i32()
+            let is_hov: bool = in_list && pt_in(mx, my, rr)
+            if is_sel {
+                fill_rect(rr, COL_ROW_SEL_BG)
+                frame_1px(rr, COL_ROW_SEL_BORDER)
+            } else if is_hov {
+                fill_rect(rr, COL_ROW_HOVER)
+            }
+
+            // Non-overlapping up/down reorder arrow buttons on the left.
+            let up_r: marrow.Rect = marrow.rect(rr.x + 2.0f32, rr.y + 2.0f32, 16.0f32, 11.0f32)
+            let dn_r: marrow.Rect = marrow.rect(rr.x + 2.0f32, rr.y + 15.0f32, 16.0f32, 11.0f32)
+            let show_abg: bool = is_sel || is_hov
+            if draw_arrow_button("betterf3.mods.up.${i}", up_r, true, i > 0u64, show_abg) {
+                pending_swap_a = i.to_i32()
+                pending_swap_b = (i - 1u64).to_i32()
+            }
+            if draw_arrow_button("betterf3.mods.dn.${i}", dn_r, false, i + 1u64 < count, show_abg) {
+                pending_swap_a = i.to_i32()
+                pending_swap_b = (i + 1u64).to_i32()
+            }
+
+            // Selection hit zone covers the rest of the row (zero overlap with arrows).
+            let sel_r: marrow.Rect = marrow.rect(rr.x + 20.0f32, rr.y, rr.w - 20.0f32, rr.h)
+            let m: ModuleConfig = g.mod_draft[i].clone()
+            let mname: str = module_display_name(m.kind)
+            let inter: marrow.Interaction = marrow.Ui.sense("betterf3.mods.row.${i}", marrow.UiRole.Button, mname, sel_r)
+            if inter.clicked {
+                g.mod_selected = i.to_i32()
+            }
+
+            let name_col: u32 = if m.enabled { COL_WHITE } else { COL_DIM_TEXT }
+            draw_text_plain("betterf3.mods.name.${i}", mname, rr.x + 24.0f32, rr.y + 4.0f32, name_col, true)
+            if !m.enabled {
+                let off_w: f32 = marrow.Ui.measure_text("[OFF]", 0u8, 1.0f32, 0u8)
+                draw_text_plain("betterf3.mods.off.${i}", "[OFF]", rr.x + rr.w - off_w - 6.0f32, rr.y + 4.0f32, COL_ERR_RED, true)
+            }
+            let prev: StyledLine = module_preview_line(m)
+            draw_styled_line_at("betterf3.mods.prev.${i}", prev, rr.x + 30.0f32, rr.y + 15.0f32, true)
+        }
+        i += 1u64
+    }
+    marrow.Ui.pop_clip()
+
+    if pending_swap_a >= 0i32 && pending_swap_b >= 0i32 {
+        let _ok: bool = g.swap_modules(pending_swap_a.to_u64(), pending_swap_b.to_u64())
+    }
+
+    // Footer row 1: Delete | Edit | Add. Row 2: Done.
+    let ix: f32 = px + GUI_PAD
+    let iw: f32 = pw - GUI_PAD * 2.0f32
+    let gap: f32 = 4.0f32
+    let bw: f32 = snap_i((iw - gap * 2.0f32) / 3.0f32)
+    let r1_y: f32 = py + ph - 44.0f32
+    let r2_y: f32 = py + ph - 22.0f32
+    let has_sel: bool = g.mod_selected >= 0i32 && g.mod_selected.to_u64() < g.mod_draft.len()
+
+    let del_r: marrow.Rect = marrow.rect(ix, r1_y, bw, 18.0f32)
+    let edit_r: marrow.Rect = marrow.rect(ix + bw + gap, r1_y, bw, 18.0f32)
+    let add_r: marrow.Rect = marrow.rect(ix + iw - bw, r1_y, bw, 18.0f32)
+    let done_r: marrow.Rect = marrow.rect(ix, r2_y, iw, 18.0f32)
+
+    if kit_vanilla.mc_button_sdk(th, "betterf3.mods.delete", tr("config.betterf3.modules.delete_button"), has_sel, del_r) {
+        if has_sel {
+            let _ok: bool = g.delete_module(g.mod_selected.to_u64())
+        }
+    }
+    if kit_vanilla.mc_button_sdk(th, "betterf3.mods.edit", tr("config.betterf3.modules.edit_button"), has_sel, edit_r) {
+        if has_sel {
+            let _ok: bool = g.enter_edit_module(g.mod_selected.to_u64())
+            marrow.Ui.set_scroll_offset("betterf3.edit.scroll", 0.0f32)
+            return .None
+        }
+    }
+    let can_add: bool = g.mod_draft.len() < MAX_MODULES_PER_SIDE
+    if kit_vanilla.mc_button_sdk(th, "betterf3.mods.add", tr("config.betterf3.modules.add_button"), can_add, add_r) {
+        g.enter_add_module()
+        marrow.Ui.set_scroll_offset("betterf3.add.scroll", 0.0f32)
+        return .None
+    }
+    if kit_vanilla.mc_button_sdk(th, "betterf3.mods.done", tr("config.betterf3.modules.done_button"), true, done_r) {
+        g.commit_modules(mut cfg)
+        g.page = .Root
+        return .SaveConfig
+    }
+    .None
+}
+
+// --- 4. EditModulesScreen ---
+
+priv fn edit_extra_color_count(kind: ModuleKind) -> u32 {
+    match kind {
+        .Coords => 3u32,
+        .Fps => 3u32,
+        .Chunks => 3u32,
+        .Help => 2u32,
+        .Entity => 1u32,
+        .Sound => 1u32,
+        _ => 0u32,
+    }
+}
+
+priv fn render_edit_color_with_palette(
+    th: kit_vanilla.VanillaTheme,
+    id: str,
+    label_key: str,
+    tip_key: str,
+    rx: f32,
+    rw: f32,
+    mut y: f32,
+    list_r: marrow.Rect,
+    mx: f32,
+    my: f32,
+    in_list: bool,
+    default_rgb: u32,
+    slot: PaletteSlot,
+    mut val: u32,
+    mut text_buf: str,
+    mut open_palette: PaletteSlot,
+    mut any_focused: bool,
+    mut tip: TooltipReq,
+) needs { marrow.Ui, marrow.Assets } {
+    render_color_row(
+        th, id, tr(label_key), tip_key,
+        marrow.rect(rx, y, rw, 22.0f32), list_r, mx, my, in_list,
+        false, default_rgb, slot,
+        mut val, mut text_buf, mut open_palette, mut any_focused, mut tip,
+    )
+    y += 22.0f32
+    if open_palette == slot {
+        if row_visible(y, 18.0f32, list_r) {
+            if draw_palette_row("${id}.pal", rx, y + 1.0f32, rw, val) is .Some(rgb) {
+                val = mask_rgb(rgb)
+                text_buf = format_hex_rgb(val)
+            }
+        }
+        y += 20.0f32
+    }
+}
+
+priv fn render_edit_module_page(
+    th: kit_vanilla.VanillaTheme,
+    vw: f32,
+    vh: f32,
+    mx: f32,
+    my: f32,
+    mut g: GuiState,
+    mut cfg: Config,
+    mut any_focused: bool,
+    mut tip: TooltipReq,
+) -> GuiAction needs { marrow.Ui, marrow.Assets } {
+    let pw: f32 = snap_i(math.clamp_f32(vw - 24.0f32, 260.0f32, 360.0f32))
+    let ph: f32 = snap_i(math.clamp_f32(vh - 24.0f32, 170.0f32, 308.0f32))
+    let px: f32 = snap_i((vw - pw) * 0.5f32)
+    let py: f32 = snap_i((vh - ph) * 0.5f32)
+    let panel_r: marrow.Rect = marrow.rect(px, py, pw, ph)
+    marrow.Ui.r#region("betterf3.edit.region", panel_r, true)
+
+    let kind: ModuleKind = g.edit_draft.kind
+    let mname: str = module_display_name(kind)
+    kit_vanilla.container_panel_sdk(th, "betterf3.edit.panel", "Edit: ${mname}", panel_r)
+
+    // Live colored sample strip rendered over the configured background_color.
+    let prev_r: marrow.Rect = marrow.rect(px + GUI_PAD, py + GUI_HEADER_H, pw - GUI_PAD * 2.0f32, 18.0f32)
+    fill_rect(prev_r, 0x1012_16FFu32)
+    fill_rect(marrow.rect(prev_r.x + 1.0f32, prev_r.y + 1.0f32, prev_r.w - 2.0f32, prev_r.h - 2.0f32), argb_to_rgba(cfg.general.background_color))
+    frame_1px(prev_r, COL_BLACK)
+    let sample: StyledLine = module_preview_line(g.edit_draft)
+    draw_styled_line_at("betterf3.edit.preview", sample, prev_r.x + 6.0f32, prev_r.y + 5.0f32, cfg.general.shadow_text)
+
+    let well_y: f32 = py + GUI_HEADER_H + 22.0f32
+    let well_r: marrow.Rect = marrow.rect(px + GUI_PAD, well_y, pw - GUI_PAD * 2.0f32, ph - (GUI_HEADER_H + 22.0f32) - GUI_FOOTER_H)
+    let inner: marrow.Rect = kit_vanilla.mc_list_well_sdk(th, "betterf3.edit.well", well_r)
+
+    // Compute exact content height.
+    let editable_lines: u32 = 0u32
+    let li_c: u32 = 0u32
+    while li_c < kind.line_count() {
+        if kind.line_editable_in_gui(li_c) {
+            editable_lines += 1u32
+        }
+        li_c += 1u32
+    }
+    let extra_colors: u32 = edit_extra_color_count(kind)
+    let extra_h: f32 = match kind {
+        .Empty => 22.0f32,
+        .System => 18.0f32 + 22.0f32,
+        _ => 0.0f32,
+    }
+    let pal_h: f32 = if g.open_palette != PaletteSlot.None && g.open_palette != PaletteSlot.Background { 20.0f32 } else { 0.0f32 }
+    let lines_hdr_h: f32 = if editable_lines > 0u32 { 16.0f32 } else { 0.0f32 }
+    let content_h: f32 = 18.0f32 + (extra_colors + 2u32).to_f32() * 22.0f32 + extra_h + pal_h + lines_hdr_h + editable_lines.to_f32() * 18.0f32 + 8.0f32
+
+    let (list_r, scroll_y): (marrow.Rect, f32) = setup_scroll(th, "betterf3.edit.scroll", "betterf3.edit.bar", inner, content_h, 18.0f32)
+    let in_list: bool = pt_in(mx, my, list_r)
+
+    marrow.Ui.push_clip(list_r)
+    let rx: f32 = snap_i(list_r.x + 4.0f32)
+    let rw: f32 = snap_i(list_r.w - 8.0f32)
+    let y: f32 = snap_i(list_r.y + 3.0f32 - scroll_y)
+
+    // Enable Module toggle.
+    g.edit_draft.enabled = render_gen_toggle(
+        th, "betterf3.edit.enabled", "config.betterf3.module.enable", "config.betterf3.module.enable.tooltip",
+        marrow.rect(rx, y, rw, 18.0f32), list_r, mx, my, in_list, g.edit_draft.enabled, mut tip,
+    )
+    y += 18.0f32
+
+    // Module-specific options (exact upstream EditModulesScreen order).
+    let (da, db, dc): (u32, u32, u32) = kind.default_extra_colors()
+    match kind {
+        .Coords => {
+            render_edit_color_with_palette(th, "betterf3.edit.color_x", "config.betterf3.color.x", "config.betterf3.color.x.tooltip", rx, rw, mut y, list_r, mx, my, in_list, da, .ColorA, mut g.edit_draft.color_a, mut g.edit_color_a_text, mut g.open_palette, mut any_focused, mut tip)
+            render_edit_color_with_palette(th, "betterf3.edit.color_y", "config.betterf3.color.y", "config.betterf3.color.y.tooltip", rx, rw, mut y, list_r, mx, my, in_list, db, .ColorB, mut g.edit_draft.color_b, mut g.edit_color_b_text, mut g.open_palette, mut any_focused, mut tip)
+            render_edit_color_with_palette(th, "betterf3.edit.color_z", "config.betterf3.color.z", "config.betterf3.color.z.tooltip", rx, rw, mut y, list_r, mx, my, in_list, dc, .ColorC, mut g.edit_draft.color_c, mut g.edit_color_c_text, mut g.open_palette, mut any_focused, mut tip)
+        },
+        .Fps => {
+            render_edit_color_with_palette(th, "betterf3.edit.color_high", "config.betterf3.color.fps.high", "config.betterf3.color.fps.high.tooltip", rx, rw, mut y, list_r, mx, my, in_list, da, .ColorA, mut g.edit_draft.color_a, mut g.edit_color_a_text, mut g.open_palette, mut any_focused, mut tip)
+            render_edit_color_with_palette(th, "betterf3.edit.color_med", "config.betterf3.color.fps.medium", "config.betterf3.color.fps.medium.tooltip", rx, rw, mut y, list_r, mx, my, in_list, db, .ColorB, mut g.edit_draft.color_b, mut g.edit_color_b_text, mut g.open_palette, mut any_focused, mut tip)
+            render_edit_color_with_palette(th, "betterf3.edit.color_low", "config.betterf3.color.fps.low", "config.betterf3.color.fps.low.tooltip", rx, rw, mut y, list_r, mx, my, in_list, dc, .ColorC, mut g.edit_draft.color_c, mut g.edit_color_c_text, mut g.open_palette, mut any_focused, mut tip)
+        },
+        .Empty => {
+            let rr: marrow.Rect = marrow.rect(rx, y, rw, 22.0f32)
+            if row_visible(y, 22.0f32, list_r) {
+                let lbl: str = tr("config.betterf3.empty_lines")
+                let cy: f32 = snap_i(y + 3.0f32)
+                let plus_r: marrow.Rect = marrow.rect(rx + rw - 18.0f32, cy, 18.0f32, 16.0f32)
+                let box_r: marrow.Rect = marrow.rect(plus_r.x - 3.0f32 - 36.0f32, cy, 36.0f32, 16.0f32)
+                let minus_r: marrow.Rect = marrow.rect(box_r.x - 3.0f32 - 18.0f32, cy, 18.0f32, 16.0f32)
+                draw_text_plain("betterf3.edit.empty.lbl", lbl, rx + 2.0f32, snap_i(y + 7.0f32), COL_WHITE, true)
+                if kit_vanilla.mc_button_sdk(th, "betterf3.edit.empty.minus", "-", g.edit_draft.empty_lines > MIN_EMPTY_LINES, minus_r) {
+                    g.edit_draft.empty_lines = clamp_u32(g.edit_draft.empty_lines - 1u32, MIN_EMPTY_LINES, MAX_EMPTY_LINES)
+                    g.edit_empty_lines_text = "${g.edit_draft.empty_lines}"
+                }
+                let res: marrow.InputResult = marrow.Ui.text_edit("betterf3.edit.empty.input", g.edit_empty_lines_text, "1", 4u32, box_r, 0u8)
+                if res.focused { any_focused = true }
+                if res.changed {
+                    g.edit_empty_lines_text = res.value.clone()
+                    let pv: Option<u64> = try { .Some(std.num.parse_u64(g.edit_empty_lines_text.trim())?) } catch { std.Malformed { .. } => .None, std.Overflow { .. } => .None }
+                    if pv is .Some(n) {
+                        let clamped: u32 = if n < 1u64 { 1u32 } else if n > 20u64 { 20u32 } else { n.to_u32() }
+                        g.edit_draft.empty_lines = clamped
+                    }
+                }
+                if kit_vanilla.mc_button_sdk(th, "betterf3.edit.empty.plus", "+", g.edit_draft.empty_lines < MAX_EMPTY_LINES, plus_r) {
+                    g.edit_draft.empty_lines = clamp_u32(g.edit_draft.empty_lines + 1u32, MIN_EMPTY_LINES, MAX_EMPTY_LINES)
+                    g.edit_empty_lines_text = "${g.edit_draft.empty_lines}"
+                }
+                if in_list && pt_in(mx, my, rr) && mx < minus_r.x {
+                    tip.active = true
+                    tip.title = lbl
+                    tip.body = tr("config.betterf3.empty_lines.tooltip")
+                }
+            }
+            y += 22.0f32
+        },
+        .Chunks => {
+            render_edit_color_with_palette(th, "betterf3.edit.chunks_en", "config.betterf3.color.chunks.enabled", "config.betterf3.color.chunks.enabled.tooltip", rx, rw, mut y, list_r, mx, my, in_list, da, .ColorA, mut g.edit_draft.color_a, mut g.edit_color_a_text, mut g.open_palette, mut any_focused, mut tip)
+            render_edit_color_with_palette(th, "betterf3.edit.chunks_dis", "config.betterf3.color.chunks.disabled", "config.betterf3.color.chunks.disabled.tooltip", rx, rw, mut y, list_r, mx, my, in_list, db, .ColorB, mut g.edit_draft.color_b, mut g.edit_color_b_text, mut g.open_palette, mut any_focused, mut tip)
+            render_edit_color_with_palette(th, "betterf3.edit.chunks_tot", "config.betterf3.color.chunks.total", "config.betterf3.color.chunks.total.tooltip", rx, rw, mut y, list_r, mx, my, in_list, dc, .ColorC, mut g.edit_draft.color_c, mut g.edit_color_c_text, mut g.open_palette, mut any_focused, mut tip)
+        },
+        .Entity => {
+            render_edit_color_with_palette(th, "betterf3.edit.ent_tot", "config.betterf3.color.entities.total", "config.betterf3.color.entities.total.tooltip", rx, rw, mut y, list_r, mx, my, in_list, da, .ColorA, mut g.edit_draft.color_a, mut g.edit_color_a_text, mut g.open_palette, mut any_focused, mut tip)
+        },
+        .Help => {
+            render_edit_color_with_palette(th, "betterf3.edit.help_en", "config.betterf3.color.help.enabled", "config.betterf3.color.help.enabled.tooltip", rx, rw, mut y, list_r, mx, my, in_list, da, .ColorA, mut g.edit_draft.color_a, mut g.edit_color_a_text, mut g.open_palette, mut any_focused, mut tip)
+            render_edit_color_with_palette(th, "betterf3.edit.help_dis", "config.betterf3.color.help.disabled", "config.betterf3.color.help.disabled.tooltip", rx, rw, mut y, list_r, mx, my, in_list, db, .ColorB, mut g.edit_draft.color_b, mut g.edit_color_b_text, mut g.open_palette, mut any_focused, mut tip)
+        },
+        .Sound => {
+            render_edit_color_with_palette(th, "betterf3.edit.snd_max", "config.betterf3.color.sound.maximum", "config.betterf3.color.sound.maximum.tooltip", rx, rw, mut y, list_r, mx, my, in_list, da, .ColorA, mut g.edit_draft.color_a, mut g.edit_color_a_text, mut g.open_palette, mut any_focused, mut tip)
+        },
+        .System => {
+            g.edit_draft.memory_color_toggle = render_gen_toggle(
+                th, "betterf3.edit.mem_color", "config.betterf3.memory_color_toggle", "config.betterf3.memory_color_toggle.tooltip",
+                marrow.rect(rx, y, rw, 18.0f32), list_r, mx, my, in_list, g.edit_draft.memory_color_toggle, mut tip,
+            )
+            y += 18.0f32
+            let rr: marrow.Rect = marrow.rect(rx, y, rw, 22.0f32)
+            if row_visible(y, 22.0f32, list_r) {
+                let lbl: str = tr("config.betterf3.time_format")
+                let cy: f32 = snap_i(y + 3.0f32)
+                let reset_r: marrow.Rect = marrow.rect(rx + rw - 18.0f32, cy, 18.0f32, 16.0f32)
+                let box_r: marrow.Rect = marrow.rect(reset_r.x - 3.0f32 - 110.0f32, cy, 110.0f32, 16.0f32)
+                draw_text_plain("betterf3.edit.tf.lbl", lbl, rx + 2.0f32, snap_i(y + 7.0f32), COL_WHITE, true)
+                let res: marrow.InputResult = marrow.Ui.text_edit("betterf3.edit.tf.input", g.edit_time_format_text, DEFAULT_TIME_FORMAT, MAX_TIME_FORMAT_BYTES.to_u32(), box_r, 0u8)
+                if res.focused { any_focused = true }
+                if res.changed {
+                    g.edit_time_format_text = res.value.clone()
+                    if is_valid_time_format(g.edit_time_format_text) {
+                        g.edit_draft.time_format = g.edit_time_format_text.clone()
+                    }
+                }
+                let ok_tf: bool = is_valid_time_format(g.edit_time_format_text)
+                if !ok_tf {
+                    frame_1px(box_r, COL_ERR_RED)
+                }
+                let can_r: bool = g.edit_time_format_text != DEFAULT_TIME_FORMAT
+                if kit_vanilla.mc_button_sdk(th, "betterf3.edit.tf.reset", "R", can_r, reset_r) {
+                    g.edit_draft.time_format = DEFAULT_TIME_FORMAT
+                    g.edit_time_format_text = DEFAULT_TIME_FORMAT
+                }
+                if in_list && pt_in(mx, my, rr) && mx < box_r.x {
+                    tip.active = true
+                    tip.title = lbl
+                    tip.body = tr("config.betterf3.time_format.tooltip")
+                }
+            }
+            y += 22.0f32
+        },
+        _ => {},
+    }
+
+    // Common Name Color and Value Color.
+    render_edit_color_with_palette(th, "betterf3.edit.name_color", "config.betterf3.color.name", "config.betterf3.color.name.tooltip", rx, rw, mut y, list_r, mx, my, in_list, kind.default_name_color(), .NameColor, mut g.edit_draft.name_color, mut g.edit_name_color_text, mut g.open_palette, mut any_focused, mut tip)
+    render_edit_color_with_palette(th, "betterf3.edit.value_color", "config.betterf3.color.value", "config.betterf3.color.value.tooltip", rx, rw, mut y, list_r, mx, my, in_list, kind.default_value_color(), .ValueColor, mut g.edit_draft.value_color, mut g.edit_value_color_text, mut g.open_palette, mut any_focused, mut tip)
+
+    // Per-line toggles (when line_count > 1).
+    if editable_lines > 0u32 {
+        if row_visible(y, 16.0f32, list_r) {
+            fill_rect(marrow.rect(rx, y + 3.0f32, rw, 1.0f32), COL_DIVIDER)
+            draw_text_plain("betterf3.edit.lines_hdr", "Lines", rx + 2.0f32, y + 6.0f32, COL_MUTED_TEXT, true)
+        }
+        y += 16.0f32
+        let li: u32 = 0u32
+        let line_tip: str = tr("config.betterf3.disable_line.tooltip")
+        while li < kind.line_count() {
+            if kind.line_editable_in_gui(li) {
+                let rr: marrow.Rect = marrow.rect(rx, y, rw, 18.0f32)
+                if row_visible(y, 18.0f32, list_r) {
+                    let lid: str = kind.line_id(li)
+                    let lbl: str = line_display_name(lid)
+                    let cur: bool = g.edit_draft.is_line_enabled(li)
+                    let next: bool = kit_vanilla.mc_toggle_sdk(th, "betterf3.edit.line.${lid}", lbl, cur, rr)
+                    g.edit_draft.set_line_enabled(li, next)
+                    if in_list && pt_in(mx, my, rr) {
+                        tip.active = true
+                        tip.title = lbl
+                        tip.body = line_tip.clone()
+                    }
+                }
+                y += 18.0f32
+            }
+            li += 1u32
+        }
+    }
+    marrow.Ui.pop_clip()
+
+    // Footer: Reset, Cancel, Done.
+    let fy: f32 = py + ph - 24.0f32
+    let reset_r: marrow.Rect = marrow.rect(px + GUI_PAD, fy, 64.0f32, 18.0f32)
+    let done_r: marrow.Rect = marrow.rect(px + pw - GUI_PAD - 76.0f32, fy, 76.0f32, 18.0f32)
+    let cancel_r: marrow.Rect = marrow.rect(done_r.x - 4.0f32 - 68.0f32, fy, 68.0f32, 18.0f32)
+
+    let def_m: ModuleConfig = ModuleConfig.defaults(kind)
+    let can_reset: bool = !g.edit_draft.equals(def_m)
+    if kit_vanilla.mc_button_sdk(th, "betterf3.edit.reset", "Reset", can_reset, reset_r) {
+        g.sync_edit_texts(def_m)
+        g.edit_draft = def_m
+        g.open_palette = .None
+        return .None
+    }
+    if kit_vanilla.mc_button_sdk(th, "betterf3.edit.cancel", "Cancel", true, cancel_r) {
+        marrow.Ui.set_focus(0u64)
+        any_focused = false
+        g.open_palette = .None
+        g.page = .Modules
+        return .None
+    }
+    if kit_vanilla.mc_button_sdk(th, "betterf3.edit.done", tr("config.betterf3.modules.done_button"), true, done_r) {
+        marrow.Ui.set_focus(0u64)
+        any_focused = false
+        g.open_palette = .None
+        let saved: ModuleConfig = g.edit_draft.clone()
+        saved.sanitize()
+        if g.edit_index < g.mod_draft.len() {
+            g.mod_draft[g.edit_index] = saved
+        }
+        g.commit_modules(mut cfg)
+        g.page = .Modules
+        return .SaveConfig
+    }
+    .None
+}
+
+// --- 5. AddModuleScreen ---
+
+priv fn render_add_module_page(
+    th: kit_vanilla.VanillaTheme,
+    vw: f32,
+    vh: f32,
+    mx: f32,
+    my: f32,
+    mut g: GuiState,
+    mut cfg: Config,
+) -> GuiAction needs { marrow.Ui, marrow.Assets } {
+    let pw: f32 = snap_i(math.clamp_f32(vw - 24.0f32, 220.0f32, 296.0f32))
+    let ph: f32 = snap_i(math.clamp_f32(vh - 24.0f32, 160.0f32, 280.0f32))
+    let px: f32 = snap_i((vw - pw) * 0.5f32)
+    let py: f32 = snap_i((vh - ph) * 0.5f32)
+    let panel_r: marrow.Rect = marrow.rect(px, py, pw, ph)
+    marrow.Ui.r#region("betterf3.add.region", panel_r, true)
+
+    let title: str = tr("config.betterf3.modules.add_button")
+    kit_vanilla.container_panel_sdk(th, "betterf3.add.panel", title, panel_r)
+
+    let well_r: marrow.Rect = marrow.rect(px + GUI_PAD, py + GUI_HEADER_H, pw - GUI_PAD * 2.0f32, ph - GUI_HEADER_H - GUI_FOOTER_H)
+    let inner: marrow.Rect = kit_vanilla.mc_list_well_sdk(th, "betterf3.add.well", well_r)
+
+    let kinds: Vec<ModuleKind> = sorted_module_kinds()
+    let row_h: f32 = 20.0f32
+    let content_h: f32 = kinds.len().to_f32() * row_h + 4.0f32
+    let (list_r, scroll_y): (marrow.Rect, f32) = setup_scroll(th, "betterf3.add.scroll", "betterf3.add.bar", inner, content_h, 20.0f32)
+    let in_list: bool = pt_in(mx, my, list_r)
+
+    marrow.Ui.push_clip(list_r)
+    let i: u64 = 0u64
+    while i < kinds.len() {
+        let k: ModuleKind = kinds[i]
+        let ry: f32 = snap_i(list_r.y + 2.0f32 + i.to_f32() * row_h - scroll_y)
+        if row_visible(ry, row_h, list_r) {
+            let rr: marrow.Rect = marrow.rect(list_r.x + 2.0f32, ry, list_r.w - 4.0f32, row_h - 1.0f32)
+            let is_sel: bool = g.add_selected == k
+            let is_hov: bool = in_list && pt_in(mx, my, rr)
+            if is_sel {
+                fill_rect(rr, COL_ROW_SEL_BG)
+                frame_1px(rr, COL_ROW_SEL_BORDER)
+            } else if is_hov {
+                fill_rect(rr, COL_ROW_HOVER)
+            }
+            let kid: str = k.id()
+            let lbl: str = module_display_name(k)
+            let inter: marrow.Interaction = marrow.Ui.sense("betterf3.add.item.${kid}", marrow.UiRole.Button, lbl, rr)
+            if inter.clicked {
+                g.add_selected = k
+            }
+            let sw_rgb: u32 = if k == ModuleKind.Fps { MC_GREEN } else { k.default_name_color() }
+            draw_swatch(marrow.rect(rr.x + 5.0f32, rr.y + 5.0f32, 9.0f32, 9.0f32), rgb_to_rgba(sw_rgb), false, is_sel)
+            draw_text_plain("betterf3.add.lbl.${kid}", lbl, rr.x + 19.0f32, rr.y + 5.0f32, COL_WHITE, true)
+        }
+        i += 1u64
+    }
+    marrow.Ui.pop_clip()
+
+    let fy: f32 = py + ph - 24.0f32
+    let ix: f32 = px + GUI_PAD
+    let iw: f32 = pw - GUI_PAD * 2.0f32
+    let half: f32 = snap_i((iw - 4.0f32) * 0.5f32)
+    let cancel_r: marrow.Rect = marrow.rect(ix, fy, half, 18.0f32)
+    let add_r: marrow.Rect = marrow.rect(ix + iw - half, fy, half, 18.0f32)
+
+    if kit_vanilla.mc_button_sdk(th, "betterf3.add.cancel", "Cancel", true, cancel_r) {
+        g.page = .Modules
+        return .None
+    }
+    let can_add: bool = g.mod_draft.len() < MAX_MODULES_PER_SIDE
+    if kit_vanilla.mc_button_sdk(th, "betterf3.add.confirm", title, can_add, add_r) {
+        if g.add_module(g.add_selected) {
+            g.commit_modules(mut cfg)
+            g.page = .Modules
+            return .SaveConfig
+        }
+        g.page = .Modules
+        return .None
+    }
+    .None
+}

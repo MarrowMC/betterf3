@@ -1,0 +1,548 @@
+namespace betterf3
+
+// Localization fallback table (generated verbatim from upstream en_us.json,
+// 234 keys), printf-style template substitution, and
+// Java DateTimeFormatter-compatible local-time formatting for SystemModule.
+
+/// Local wall-clock timestamp (matching `java.time.LocalDateTime` fields).
+@derive(Copy, Eq)
+pub struct LocalClock {
+    /// Four-digit year (e.g. `2026`).
+    pub year: i32
+    /// Month of year (`1..=12`).
+    pub month: u8
+    /// Day of month (`1..=31`).
+    pub day: u8
+    /// Hour of day (`0..=23`).
+    pub hour: u8
+    /// Minute of hour (`0..=59`).
+    pub minute: u8
+    /// Second of minute (`0..=59`).
+    pub second: u8
+    /// Millisecond of second (`0..=999`).
+    pub millis: u16
+    /// ISO day of week (`1` = Monday .. `7` = Sunday; `0` = unknown).
+    pub day_of_week: u8
+}
+
+/// Returns a zeroed `LocalClock` (`1970-01-01 00:00:00.000`, Thursday).
+@budget(max_heap_allocs: 0)
+pub fn LocalClock.epoch() -> LocalClock {
+    LocalClock {
+        year: 1970i32
+        month: 1u8
+        day: 1u8
+        hour: 0u8
+        minute: 0u8
+        second: 0u8
+        millis: 0u16
+        day_of_week: 4u8
+    }
+}
+
+/// Error returned when a `SystemModule.time_format` pattern is invalid.
+@derive(Copy, Eq)
+pub enum TimeFormatError {
+    /// Pattern was empty or exceeded `MAX_TIME_FORMAT_BYTES`.
+    BadLength
+    /// Unterminated single-quoted literal.
+    UnclosedQuote
+    /// Unsupported or malformed `DateTimeFormatter` pattern letter.
+    InvalidLetter
+}
+
+/// Returns `true` when `pattern` is a valid supported `SystemModule.time_format` pattern.
+pub fn is_valid_time_format(pattern: str) -> bool {
+    format_local_time(LocalClock.epoch(), pattern).is_ok()
+}
+
+/// Formats `clock` using a `DateTimeFormatter`-compatible pattern (`H`, `h`, `k`, `K`,
+/// `m`, `s`, `S`, `a`, `y`, `u`, `M`, `d`, `E`, and single-quoted literals `'...'`).
+/// Rejects unknown ASCII pattern letters so invalid user patterns fall back to `"HH:mm:ss"`,
+/// matching upstream `SystemModule`.
+pub fn format_local_time(clock: LocalClock, pattern: str) -> Result<str, TimeFormatError> {
+    let n: u64 = pattern.len()
+    if n == 0u64 || n > MAX_TIME_FORMAT_BYTES {
+        return .Err(.BadLength)
+    }
+    let month: u32 = clamp_u32(clock.month.to_u32(), 1u32, 12u32)
+    let day: u32 = clamp_u32(clock.day.to_u32(), 1u32, 31u32)
+    let hour24: u32 = clamp_u32(clock.hour.to_u32(), 0u32, 23u32)
+    let minute: u32 = clamp_u32(clock.minute.to_u32(), 0u32, 59u32)
+    let second: u32 = clamp_u32(clock.second.to_u32(), 0u32, 59u32)
+    let millis: u32 = clamp_u32(clock.millis.to_u32(), 0u32, 999u32)
+    let dow: u32 = if clock.day_of_week >= 1u8 && clock.day_of_week <= 7u8 {
+        clock.day_of_week.to_u32()
+    } else {
+        1u32
+    }
+
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n + 16u64)
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = pattern.byte(i)
+        if b == '\'' {
+            if i + 1u64 < n && pattern.byte(i + 1u64) == '\'' {
+                out.push_byte('\'')
+                i += 2u64
+            } else {
+                i += 1u64
+                let closed: bool = false
+                while i < n {
+                    let qb: u8 = pattern.byte(i)
+                    if qb == '\'' {
+                        if i + 1u64 < n && pattern.byte(i + 1u64) == '\'' {
+                            out.push_byte('\'')
+                            i += 2u64
+                        } else {
+                            i += 1u64
+                            closed = true
+                            break
+                        }
+                    } else {
+                        out.push_byte(qb)
+                        i += 1u64
+                    }
+                }
+                if !closed {
+                    return .Err(.UnclosedQuote)
+                }
+            }
+        } else if (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') {
+            let count: u64 = 1u64
+            while i + count < n && pattern.byte(i + count) == b {
+                count += 1u64
+            }
+            if !push_time_token(mut out, b, count, clock.year, month, day, hour24, minute, second, millis, dow) {
+                return .Err(.InvalidLetter)
+            }
+            i += count
+        } else if b < 0x20u8 || b == 0x7Fu8 {
+            return .Err(.InvalidLetter)
+        } else {
+            out.push_byte(b)
+            i += 1u64
+        }
+    }
+    .Ok(bytes_to_str_lossless(out))
+}
+
+priv fn push_time_token(
+    mut out: std.bytes.Bytes,
+    letter: u8,
+    count: u64,
+    year: i32,
+    month: u32,
+    day: u32,
+    hour24: u32,
+    minute: u32,
+    second: u32,
+    millis: u32,
+    dow: u32,
+) -> bool {
+    if letter == 'H' {
+        if count > 2u64 { return false }
+        push_padded_u64(mut out, hour24.to_u64(), count, '0')
+        true
+    } else if letter == 'h' {
+        if count > 2u64 { return false }
+        let h12: u32 = if hour24 % 12u32 == 0u32 { 12u32 } else { hour24 % 12u32 }
+        push_padded_u64(mut out, h12.to_u64(), count, '0')
+        true
+    } else if letter == 'k' {
+        if count > 2u64 { return false }
+        let k24: u32 = if hour24 == 0u32 { 24u32 } else { hour24 }
+        push_padded_u64(mut out, k24.to_u64(), count, '0')
+        true
+    } else if letter == 'K' {
+        if count > 2u64 { return false }
+        push_padded_u64(mut out, (hour24 % 12u32).to_u64(), count, '0')
+        true
+    } else if letter == 'm' {
+        if count > 2u64 { return false }
+        push_padded_u64(mut out, minute.to_u64(), count, '0')
+        true
+    } else if letter == 's' {
+        if count > 2u64 { return false }
+        push_padded_u64(mut out, second.to_u64(), count, '0')
+        true
+    } else if letter == 'S' {
+        if count > 9u64 { return false }
+        if count == 1u64 {
+            push_padded_u64(mut out, (millis / 100u32).to_u64(), 1u64, '0')
+        } else if count == 2u64 {
+            push_padded_u64(mut out, (millis / 10u32).to_u64(), 2u64, '0')
+        } else {
+            push_padded_u64(mut out, millis.to_u64(), 3u64, '0')
+            let z: u64 = 3u64
+            while z < count {
+                out.push_byte('0')
+                z += 1u64
+            }
+        }
+        true
+    } else if letter == 'a' {
+        if count != 1u64 { return false }
+        out.push_str(if hour24 < 12u32 { "AM" } else { "PM" })
+        true
+    } else if letter == 'y' || letter == 'u' {
+        if count > 10u64 { return false }
+        let abs_y: u64 = if year < 0i32 { (-(year + 1i32)).to_u64() + 1u64 } else { year.to_u64() }
+        if count == 2u64 {
+            push_padded_u64(mut out, abs_y % 100u64, 2u64, '0')
+        } else {
+            if year < 0i32 { out.push_byte('-') }
+            let w: u64 = if count == 1u64 { 1u64 } else { count }
+            push_padded_u64(mut out, abs_y, w, '0')
+        }
+        true
+    } else if letter == 'M' {
+        if count == 1u64 || count == 2u64 {
+            push_padded_u64(mut out, month.to_u64(), count, '0')
+            true
+        } else if count == 3u64 {
+            out.push_str(month_short(month))
+            true
+        } else if count == 4u64 {
+            out.push_str(month_long(month))
+            true
+        } else {
+            false
+        }
+    } else if letter == 'd' {
+        if count > 2u64 { return false }
+        push_padded_u64(mut out, day.to_u64(), count, '0')
+        true
+    } else if letter == 'E' {
+        if count <= 3u64 {
+            out.push_str(dow_short(dow))
+            true
+        } else if count == 4u64 {
+            out.push_str(dow_long(dow))
+            true
+        } else {
+            false
+        }
+    } else {
+        false
+    }
+}
+
+priv fn month_short(m: u32) -> str {
+    match m {
+        1u32 => "Jan", 2u32 => "Feb", 3u32 => "Mar", 4u32 => "Apr",
+        5u32 => "May", 6u32 => "Jun", 7u32 => "Jul", 8u32 => "Aug",
+        9u32 => "Sep", 10u32 => "Oct", 11u32 => "Nov", _ => "Dec",
+    }
+}
+
+priv fn month_long(m: u32) -> str {
+    match m {
+        1u32 => "January", 2u32 => "February", 3u32 => "March", 4u32 => "April",
+        5u32 => "May", 6u32 => "June", 7u32 => "July", 8u32 => "August",
+        9u32 => "September", 10u32 => "October", 11u32 => "November", _ => "December",
+    }
+}
+
+priv fn dow_short(d: u32) -> str {
+    match d {
+        1u32 => "Mon", 2u32 => "Tue", 3u32 => "Wed", 4u32 => "Thu",
+        5u32 => "Fri", 6u32 => "Sat", _ => "Sun",
+    }
+}
+
+priv fn dow_long(d: u32) -> str {
+    match d {
+        1u32 => "Monday", 2u32 => "Tuesday", 3u32 => "Wednesday", 4u32 => "Thursday",
+        5u32 => "Friday", 6u32 => "Saturday", _ => "Sunday",
+    }
+}
+
+/// Substitutes `%s`, `%1$s`..`%9$s`, `%.0f`, and `%%` in a localized format template.
+pub fn format_template(tmpl: str, args: [str]) -> str {
+    let n: u64 = tmpl.len()
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n + 32u64)
+    let i: u64 = 0u64
+    let next_arg: u64 = 0u64
+    while i < n {
+        let b: u8 = tmpl.byte(i)
+        if b == '%' && i + 1u64 < n {
+            let b1: u8 = tmpl.byte(i + 1u64)
+            if b1 == '%' {
+                out.push_byte('%')
+                i += 2u64
+            } else if b1 == 's' || b1 == 'd' {
+                if next_arg < args.len() {
+                    out.push_str(args[next_arg])
+                }
+                next_arg += 1u64
+                i += 2u64
+            } else if b1 >= '1' && b1 <= '9' && i + 3u64 < n && tmpl.byte(i + 2u64) == '$' && (tmpl.byte(i + 3u64) == 's' || tmpl.byte(i + 3u64) == 'd') {
+                let idx: u64 = (b1 - '1').to_u64()
+                if idx < args.len() {
+                    out.push_str(args[idx])
+                }
+                i += 4u64
+            } else if b1 == '.' && i + 3u64 < n && tmpl.byte(i + 2u64) == '0' && tmpl.byte(i + 3u64) == 'f' {
+                if next_arg < args.len() {
+                    out.push_str(args[next_arg])
+                }
+                next_arg += 1u64
+                i += 4u64
+            } else {
+                out.push_byte(b)
+                i += 1u64
+            }
+        } else {
+            out.push_byte(b)
+            i += 1u64
+        }
+    }
+    bytes_to_str_lossless(out)
+}
+
+/// Resolves a BetterF3 translation key via `marrow.Assets.localize`, falling back to `en_us_fallback`.
+pub fn tr(key: str) -> str needs { marrow.Assets } {
+    localize_or(key, en_us_fallback(key))
+}
+
+/// Returns the verbatim upstream `en_us.json` value for `key`, or `""` if unknown.
+pub fn en_us_fallback(key: str) -> str {
+    match key {
+        "format.betterf3.default_format" => "%s: %s",
+        "format.betterf3.default_no_colon" => "%s %s",
+        "format.betterf3.total" => "%s %s/%s: %s/%s",
+        "format.betterf3.coords" => "%s: %s  %s  %s",
+        "format.betterf3.server_tick" => "%s at %.0f ms ticks",
+        "format.betterf3.no_format" => "%s",
+        "format.betterf3.fps" => "%s fps / %s fps %s",
+        "format.betterf3.chunklight" => "Total: %s  Sky: %s  Block: %s",
+        "format.betterf3.chunklight_server" => "Sky: %s  Block: %s",
+        "format.betterf3.rotation" => "Yaw: %s  Pitch: %s",
+        "config.betterf3.title" => "BetterF3",
+        "config.betterf3.title.general" => "General",
+        "config.betterf3.title.config" => "Config",
+        "config.betterf3.title.modules" => "Edit Modules",
+        "config.betterf3.disable" => "Disable Mod",
+        "config.betterf3.disable.tooltip" => "Disables the mod, this will make the vanilla F3 HUD appear again.",
+        "config.betterf3.auto_start" => "Auto Start",
+        "config.betterf3.auto_start.tooltip" => "Automatically starts the debug menu when the game starts.",
+        "config.betterf3.space_modules" => "Space Modules",
+        "config.betterf3.space_modules.tooltip" => "Adds a space after each module.",
+        "config.betterf3.performance_optimizations" => "Performance Optimizations",
+        "config.betterf3.performance_optimizations.tooltip" => "Cache module lines and only refresh when values change.",
+        "config.betterf3.shadow_text" => "Shadow Text",
+        "config.betterf3.shadow_text.tooltip" => "Makes all characters have a shadow effect.",
+        "config.betterf3.animations" => "Enable Animations",
+        "config.betterf3.animations.tooltip" => "Add an animation when closing and opening the F3 HUD.",
+        "config.betterf3.animationSpeed" => "Animation Speed",
+        "config.betterf3.animationSpeed.tooltip" => "Set the speed of the animation.",
+        "config.betterf3.debug_crosshair" => "Hide the Debug Crosshair",
+        "config.betterf3.debug_crosshair.tooltip" => "Hide the debug crosshair when the F3 HUD is open.",
+        "config.betterf3.sidebar" => "Hide Sidebar",
+        "config.betterf3.sidebar.tooltip" => "Hide the sidebar when the F3 menu is active.",
+        "config.betterf3.bossbar" => "Hide Bossbar",
+        "config.betterf3.bossbar.tooltip" => "Hide the bossbar when the F3 menu is active.",
+        "config.betterf3.always_enable_profiler" => "Always Enable the Profiler",
+        "config.betterf3.always_enable_profiler.tooltip" => "Always enable the profiler when using F3.",
+        "config.betterf3.always_enable_tps_graph" => "Always Enable the TPS Graph",
+        "config.betterf3.always_enable_tps_graph.tooltip" => "Always enable the TPS graph when using F3.",
+        "config.betterf3.always_enable_tps_graph.tooltip_new" => "Always enable the TPS graph when using F3. Cannot be used with the ping graph.",
+        "config.betterf3.always_enable_ping_graph" => "Always Enable the Ping Graph",
+        "config.betterf3.always_enable_ping_graph.tooltip" => "Always enable the ping graph when using F3. Cannot be used with the TPS graph.",
+        "config.betterf3.fontScale" => "Font Scale",
+        "config.betterf3.fontScale.tooltip" => "Set the scale of the font.",
+        "config.betterf3.category.modules" => "Modules",
+        "config.betterf3.disable_line.tooltip" => "Enable line",
+        "config.betterf3.color.name" => "Name Color",
+        "config.betterf3.color.value" => "Value Color",
+        "config.betterf3.color.name.tooltip" => "Change the color of the name of every line in this module.",
+        "config.betterf3.color.value.tooltip" => "Change the color of the value of every line in this module.",
+        "config.betterf3.color.x" => "X Color",
+        "config.betterf3.color.y" => "Y Color",
+        "config.betterf3.color.z" => "Z Color",
+        "config.betterf3.color.x.tooltip" => "Change the color of the X coordinate of every line in this module.",
+        "config.betterf3.color.y.tooltip" => "Change the color of the Y coordinate of every line in this module.",
+        "config.betterf3.color.z.tooltip" => "Change the color of the Z coordinate of every line in this module.",
+        "config.betterf3.color.fps.high" => "FPS High Color",
+        "config.betterf3.color.fps.medium" => "FPS Medium Color",
+        "config.betterf3.color.fps.low" => "FPS Low Color",
+        "config.betterf3.color.fps.high.tooltip" => "Change the color of the text when the FPS is high.",
+        "config.betterf3.color.fps.medium.tooltip" => "Change the color of the text when the FPS is medium.",
+        "config.betterf3.color.fps.low.tooltip" => "Change the color of the text when the FPS is low.",
+        "config.betterf3.color.chunks.enabled" => "Enabled Color",
+        "config.betterf3.color.chunks.disabled" => "Disabled Color",
+        "config.betterf3.color.chunks.total" => "Total Color",
+        "config.betterf3.color.chunks.enabled.tooltip" => "Change the color of the text when chunk options are enabled.",
+        "config.betterf3.color.chunks.disabled.tooltip" => "Change the color of the text when chunk options are disabled.",
+        "config.betterf3.color.chunks.total.tooltip" => "Change the color of the text for the total number of chunks.",
+        "config.betterf3.color.entities.total" => "Total Color",
+        "config.betterf3.color.entities.total.tooltip" => "Change the color of the text for the total number of entities.",
+        "config.betterf3.color.help.enabled" => "Enabled Color",
+        "config.betterf3.color.help.disabled" => "Disabled Color",
+        "config.betterf3.color.help.enabled.tooltip" => "Change the color of the text when help options are enabled.",
+        "config.betterf3.color.help.disabled.tooltip" => "Change the color of the text when help options are disabled.",
+        "config.betterf3.color.sound.maximum" => "Maximum Color",
+        "config.betterf3.color.sound.maximum.tooltip" => "Change the color of the text for the maximum number of sounds.",
+        "config.betterf3.color.background" => "Background Color",
+        "config.betterf3.color.background.tooltip" => "Change the background color of every line (ARGB)",
+        "config.betterf3.memory_color_toggle" => "Memory Color Toggle",
+        "config.betterf3.memory_color_toggle.tooltip" => "Enables the color change of the memory value based on the percentage of memory used.",
+        "config.betterf3.time_format" => "Time Format",
+        "config.betterf3.time_format.tooltip" => "Set the format of the system time.",
+        "config.betterf3.module.enable" => "Enable Module",
+        "config.betterf3.module.enable.tooltip" => "Enables this module.",
+        "config.betterf3.left_modules" => "Left Modules",
+        "config.betterf3.right_modules" => "Right Modules",
+        "config.betterf3.line_number" => "Line %s",
+        "config.betterf3.modules.edit_button" => "Edit Module",
+        "config.betterf3.modules.add_button" => "Add Module",
+        "config.betterf3.modules.delete_button" => "Delete Module",
+        "config.betterf3.modules.done_button" => "Done",
+        "config.betterf3.empty_lines" => "Empty Lines Count",
+        "config.betterf3.empty_lines.tooltip" => "The number of empty lines to display",
+        "config.betterf3.add_button.module_name" => "Module Name",
+        "config.betterf3.order_left_button" => "Left Modules",
+        "config.betterf3.order_right_button" => "Right Modules",
+        "config.betterf3.general_settings" => "General Settings",
+        "debug.betterf3.cycle_renderdistance.message" => "Render Distance: %s",
+        "debug.betterf3.cycle_simulationdistance.message" => "Simulation Distance: %s",
+        "debug.betterf3.cycle_renderdistance.help" => "F3 + F = Cycle render distance (shift to invert)",
+        "debug.betterf3.cycle_simulationdistance.help" => "F3 + F + Ctrl = Cycle simulation distance (shift to invert)",
+        "debug.betterf3.modmenu.help" => "F3 + M = BetterF3 Options",
+        "text.betterf3.module.minecraft" => "Minecraft",
+        "text.betterf3.module.fps" => "FPS",
+        "text.betterf3.module.graphics" => "Graphics",
+        "text.betterf3.module.server" => "Server",
+        "text.betterf3.module.coords" => "Coordinates",
+        "text.betterf3.module.chunks" => "Chunks",
+        "text.betterf3.module.location" => "Location",
+        "text.betterf3.module.entity" => "Entities",
+        "text.betterf3.module.sound" => "Sounds",
+        "text.betterf3.module.help" => "Help",
+        "text.betterf3.module.miscleft" => "Misc Left",
+        "text.betterf3.module.miscright" => "Misc Right",
+        "text.betterf3.module.system" => "System",
+        "text.betterf3.module.target" => "Targeted",
+        "text.betterf3.module.empty" => "Separator",
+        "text.betterf3.line.minecraft" => "Minecraft",
+        "text.betterf3.line.chunk_sections" => "Chunk Sections",
+        "text.betterf3.line.chunk_culling" => "Chunk Culling",
+        "text.betterf3.line.pending_chunks" => "Pending Chunks",
+        "text.betterf3.line.pending_uploads" => "Pending Uploads to GPU",
+        "text.betterf3.line.available_buffers" => "Available Buffers",
+        "text.betterf3.line.client_chunk_cache" => "Client Chunk Cache",
+        "text.betterf3.line.loaded_chunks" => "Loaded Chunks",
+        "text.betterf3.line.loaded_chunks_server" => "Loaded Chunks (Server)",
+        "text.betterf3.line.forceloaded_chunks" => "Forceloaded Chunks",
+        "text.betterf3.line.spawn_chunks" => "Spawn Chunks",
+        "text.betterf3.line.chunk_file" => "Region File",
+        "text.betterf3.line.enabled" => "Enabled",
+        "text.betterf3.line.disabled" => "Disabled",
+        "text.betterf3.line.rendered" => "rendered",
+        "text.betterf3.line.total" => "total",
+        "text.betterf3.line.player_coords" => "",
+        "text.betterf3.line.block_coords" => "Block",
+        "text.betterf3.line.chunk_relative_coords" => "Chunk Relative",
+        "text.betterf3.line.chunk_coords" => "Chunk Coordinates",
+        "text.betterf3.line.velocity" => "Velocity",
+        "text.betterf3.line.absolute_velocity" => "Absolute Velocity",
+        "text.betterf3.line.horizontal_velocity" => "Horizontal Velocity",
+        "text.betterf3.line.particles" => "Particles",
+        "text.betterf3.line.entities" => "Entities",
+        "text.betterf3.line.monster" => "Monsters",
+        "text.betterf3.line.creature" => "Creatures",
+        "text.betterf3.line.ambient" => "Ambient",
+        "text.betterf3.line.axolotls" => "Axolotls",
+        "text.betterf3.line.water_creature" => "Water Creatures",
+        "text.betterf3.line.underground_water_creature" => "Underground Water Creatures",
+        "text.betterf3.line.water_ambient" => "Water Ambient",
+        "text.betterf3.line.misc" => "Misc",
+        "text.betterf3.line.fps" => "",
+        "text.betterf3.line.fps.unlimited" => "Unlimited",
+        "text.betterf3.line.fps.vsync" => "with V-Sync",
+        "text.betterf3.line.render_distance" => "Render Distance",
+        "text.betterf3.line.graphics" => "Graphics",
+        "text.betterf3.line.clouds" => "Clouds",
+        "text.betterf3.line.biome_blend_radius" => "Biome Blend Radius",
+        "text.betterf3.line.shader" => "Shader",
+        "text.betterf3.line.off" => "Off",
+        "text.betterf3.line.fast" => "Fast",
+        "text.betterf3.line.fancy" => "Fancy",
+        "text.betterf3.line.pie_graph" => "Pie Graph (Shift+F3)",
+        "text.betterf3.line.fps_tps" => "FPS / TPS (Alt+F3)",
+        "text.betterf3.line.pie_graph_new" => "Pie Graph (F3+1)",
+        "text.betterf3.line.fps_tps_new" => "FPS / TPS (F3+2)",
+        "text.betterf3.line.ping" => "Ping / Bandwidth (F3+3)",
+        "text.betterf3.line.help" => "For help",
+        "text.betterf3.line.visible" => "Visible",
+        "text.betterf3.line.hidden" => "Hidden",
+        "text.betterf3.line.help_press" => "Press F3 + Q",
+        "text.betterf3.line.dimension" => "Dimension",
+        "text.betterf3.line.facing" => "Facing",
+        "text.betterf3.line.north" => "North",
+        "text.betterf3.line.south" => "South",
+        "text.betterf3.line.west" => "West",
+        "text.betterf3.line.east" => "East",
+        "text.betterf3.line.negative_z" => "Towards negative Z",
+        "text.betterf3.line.positive_z" => "Towards positive Z",
+        "text.betterf3.line.negative_x" => "Towards negative X",
+        "text.betterf3.line.positive_x" => "Towards positive X",
+        "text.betterf3.line.rotation" => "Rotation",
+        "text.betterf3.line.light" => "Light",
+        "text.betterf3.line.light_server" => "Light (Server)",
+        "text.betterf3.line.highest_block" => "Highest Block",
+        "text.betterf3.line.highest_block_server" => "Highest Block (Server)",
+        "text.betterf3.line.biome" => "Biome",
+        "text.betterf3.line.local_difficulty" => "Local Difficulty",
+        "text.betterf3.line.clamped" => "Clamped",
+        "text.betterf3.line.day_ticks" => "Current Day Ticks",
+        "text.betterf3.line.days_played" => "Days Played",
+        "text.betterf3.line.waiting_chunk" => "Waiting for chunk...",
+        "text.betterf3.line.server_tick" => "",
+        "text.betterf3.line.packets_sent" => "Packets Sent",
+        "text.betterf3.line.packets_received" => "Packets Received",
+        "text.betterf3.line.tick_manager_status" => "Tick Manager Status",
+        "text.betterf3.line.tick_manager_status.normal" => "running",
+        "text.betterf3.line.tick_manager_status.frozen" => "frozen",
+        "text.betterf3.line.tick_manager_status.stepping" => "frozen - stepping",
+        "text.betterf3.line.tick_manager_status.sprinting" => "sprinting",
+        "text.betterf3.line.integrated_server" => "Integrated Server",
+        "text.betterf3.line.sounds" => "Sounds",
+        "text.betterf3.line.ambient_sounds" => "Ambient Sounds",
+        "text.betterf3.line.playing" => "playing",
+        "text.betterf3.line.maximum" => "maximum",
+        "text.betterf3.line.mood" => "Mood",
+        "text.betterf3.line.time" => "Current Time",
+        "text.betterf3.line.java_version" => "Java Version",
+        "text.betterf3.line.memory_usage" => "Memory Usage",
+        "text.betterf3.line.allocation_rate" => "Allocation Rate",
+        "text.betterf3.line.allocated_memory" => "Allocated Memory",
+        "text.betterf3.line.off_heap" => "Off-Heap",
+        "text.betterf3.line.cpu" => "CPU",
+        "text.betterf3.line.display" => "Display",
+        "text.betterf3.line.gpu" => "GPU",
+        "text.betterf3.line.gpu_utilization" => "GPU Utilization",
+        "text.betterf3.line.opengl_version" => "OpenGL Version",
+        "text.betterf3.line.graphics_api" => "Graphics API",
+        "text.betterf3.line.gpu_driver" => "GPU Driver",
+        "text.betterf3.line.misc_left" => "Misc Left",
+        "text.betterf3.line.misc_right" => "Misc Right",
+        "text.betterf3.line.targeted_block" => "Targeted Block",
+        "text.betterf3.line.targeted_fluid" => "Targeted Fluid",
+        "text.betterf3.line.targeted_entity" => "Targeted Entity",
+        "text.betterf3.line.id_block" => "Block ID",
+        "text.betterf3.line.id_fluid" => "Fluid ID",
+        "text.betterf3.line.block_states" => "Block States",
+        "text.betterf3.line.block_tags" => "Block Tags",
+        "text.betterf3.line.fluid_states" => "Fluid States",
+        "text.betterf3.line.fluid_tags" => "Fluid Tags",
+        "text.betterf3.line.nothing" => "Blank Line",
+        "text.betterf3.line.nothing2" => "Another Blank Line",
+        "text.betterf3.line.slime_chunk" => "Slime Chunk",
+        "text.betterf3.line.slime_chunk.true" => "true",
+        "text.betterf3.line.slime_chunk.false" => "false",
+        "text.betterf3.line.slime_chunk.unknown" => "unknown",
+        _ => "",
+    }
+}

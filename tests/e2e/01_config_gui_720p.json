@@ -1,0 +1,952 @@
+{
+  "version": 1,
+  "id": "01_config_gui_720p",
+  "title": "BetterF3 Live Slice: All 5 Config GUIs, Reorder, Recolor, Add/Delete, Two-Step Escape (720p)",
+  "description": "Verifies the live-wired BetterF3 configuration GUI slice on standalone MC 26.4.1 at 1280x720 (guiScale 2): /betterf3, ModConfigScreen, GeneralOptionsScreen, ModulesScreen (left & right, reorder, delete), EditModulesScreen (Coords & System, live hex/swatch/palette, line toggle), AddModuleScreen, two-step Escape, PauseScreen/ChatScreen cleanliness, and config/betterf3.bcfg persistence.",
+  "mods": [
+    "betterf3"
+  ],
+  "mc_versions": [
+    "26.4.1"
+  ],
+  "strict_input": true,
+  "strict_logs": true,
+  "allow_log_patterns": [
+    "Failed to fetch user properties",
+    "Failed to fetch Realms feature flags",
+    "loader_get_json: Failed to open JSON file",
+    "MinecraftClientHttpException[type=HTTP_ERROR, status=401, response=ErrorResponse[path=/player/attributes",
+    "MinecraftClientHttpException[type=HTTP_ERROR, status=401, response=null]",
+    "Command failed (result=0): /gamerule send_command_feedback false",
+    "Command failed (result=0): /gamerule command_block_output false",
+    "Command failed (result=0): /gamerule show_advancement_messages false",
+    "Command failed (result=0): /gamerule advance_time false",
+    "Command failed (result=0): /gamerule advance_weather false",
+    "Command failed (result=0): /gamerule spawn_mobs false",
+    "Command failed (result=0): /gamerule spawn_phantoms false",
+    "Command failed (result=0): /gamerule spawn_wandering_traders false",
+    "Command failed (result=0): /gamerule spawn_patrols false",
+    "Command failed (result=0): /gamerule immediate_respawn true",
+    "Command failed (result=0): /time set 6000",
+    "Command failed (result=0): /difficulty peaceful",
+    "Command failed (result=0): /clear @p",
+    "Command failed (result=0): /kill @e[type=!minecraft:player]",
+    "Command failed (result=0): fill -16 63 -16 16 63 16 minecraft:smooth_stone",
+    "Command failed (result=0): fill -16 64 -16 16 76 16 minecraft:air"
+  ],
+  "seed": "0x6D6172726F77",
+  "seed_u64": 120265299357559,
+  "viewport": [
+    1280,
+    720
+  ],
+  "gui_scale": 2,
+  "env": {
+    "ALSOFT_DRIVERS": "null"
+  },
+  "options": {
+    "tutorialStep": "none",
+    "narrator": 0,
+    "soundCategory_master": 0,
+    "guiScale": 2,
+    "overrideWidth": 1280,
+    "overrideHeight": 720,
+    "renderClouds": "false",
+    "graphicsMode": 1,
+    "bobView": false,
+    "fov": 70,
+    "gamma": 0.5,
+    "pauseOnLostFocus": false
+  },
+  "world": {
+    "name": "betterf3_e2e_720p",
+    "preset": "superflat",
+    "mode": "creative",
+    "cheats": true,
+    "time": 6000,
+    "weather": "clear"
+  },
+  "preamble": [
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule send_command_feedback false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule command_block_output false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule show_advancement_messages false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule advance_time false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule advance_weather false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule spawn_mobs false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule spawn_phantoms false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule spawn_wandering_traders false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule spawn_patrols false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule immediate_respawn true"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/time set 6000"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/weather clear 1000000"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/difficulty peaceful"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/clear @p"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/kill @e[type=!minecraft:player]"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 6
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    }
+  ],
+  "steps": [
+    {
+      "method": "GET",
+      "path": "/screenshot?stage=final",
+      "expect_status": 200,
+      "expect_content_type": "image/png",
+      "save": "01_world_clean_720p.png"
+    },
+    {
+      "type": "pixel_sanity",
+      "file": "01_world_clean_720p.png",
+      "max_checker_edges": 0,
+      "reject_blank": true
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "KeyT",
+        "action": "tap"
+      }
+    },
+    {
+      "type": "wait_state",
+      "field": "client.screen_class",
+      "value": "net.minecraft.client.gui.screens.ChatScreen",
+      "timeout_ms": 8000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "type_text",
+        "text": "/betterf3"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "Enter",
+        "action": "tap"
+      }
+    },
+    {
+      "type": "wait_state",
+      "field": "client.screen_class",
+      "value": "com.marrow.mc264.MarrowScreen",
+      "timeout_ms": 8000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "type": "tree_has",
+      "id": "mod:betterf3/betterf3.root.panel",
+      "nonzero_bounds": true
+    },
+    {
+      "method": "GET",
+      "path": "/screenshot?stage=final",
+      "expect_status": 200,
+      "expect_content_type": "image/png",
+      "save": "02_root_config_720p.png"
+    },
+    {
+      "type": "pixel_sanity",
+      "file": "02_root_config_720p.png",
+      "max_checker_edges": 0,
+      "reject_blank": true
+    },
+    {
+      "type": "click_node",
+      "id": "mod:betterf3/betterf3.root.general",
+      "button": "left"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "type": "tree_has",
+      "id": "mod:betterf3/betterf3.gen.panel",
+      "nonzero_bounds": true
+    },
+    {
+      "method": "GET",
+      "path": "/screenshot?stage=final",
+      "expect_status": 200,
+      "expect_content_type": "image/png",
+      "save": "03_general_options_720p.png"
+    },
+    {
+      "type": "pixel_sanity",
+      "file": "03_general_options_720p.png",
+      "max_checker_edges": 0,
+      "reject_blank": true
+    },
+    {
+      "type": "click_node",
+      "id": "mod:betterf3/betterf3.gen.space_modules",
+      "button": "left"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "type": "click_node",
+      "id": "mod:betterf3/betterf3.gen.bg_color.swatch",
+      "button": "left"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "type": "tree_has",
+      "id": "mod:betterf3/betterf3.gen.bg_pal.p1",
+      "nonzero_bounds": true
+    },
+    {
+      "type": "click_node",
+      "id": "mod:betterf3/betterf3.gen.bg_pal.p1",
+      "button": "left"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/screenshot?stage=final",
+      "expect_status": 200,
+      "expect_content_type": "image/png",
+      "save": "04_general_palette_720p.png"
+    },
+    {
+      "type": "pixel_sanity",
+      "file": "04_general_palette_720p.png",
+      "max_checker_edges": 400,
+      "reject_blank": true,
+      "max_magenta_px": 0
+    },
+    {
+      "type": "click_node",
+      "id": "mod:betterf3/betterf3.gen.done",
+      "button": "left"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "type": "tree_has",
+      "id": "mod:betterf3/betterf3.root.panel",
+      "nonzero_bounds": true
+    },
+    {
+      "type": "click_node",
+      "id": "mod:betterf3/betterf3.root.left",
+      "button": "left"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "type": "tree_has",
+      "id": "mod:betterf3/betterf3.mods.panel",
+      "nonzero_bounds": true
+    },
+    {
+      "method": "GET",
+      "path": "/screenshot?stage=final",
+      "expect_status": 200,
+      "expect_content_type": "image/png",
+      "save": "05_modules_left_720p.png"
+    },
+    {
+      "type": "pixel_sanity",
+      "file": "05_modules_left_720p.png",
+      "max_checker_edges": 0,
+      "reject_blank": true
+    },
+    {
+      "type": "click_node",
+      "id": "mod:betterf3/betterf3.mods.up.1",
+      "button": "left"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 5
+      }
+    },
+    {
+      "type": "click_node",
+      "id": "mod:betterf3/betterf3.mods.row.4",
+      "button": "left"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 5
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/screenshot?stage=final",
+      "expect_status": 200,
+      "expect_content_type": "image/png",
+      "save": "06_modules_left_reordered_720p.png"
+    },
+    {
+      "type": "pixel_sanity",
+      "file": "06_modules_left_reordered_720p.png",
+      "max_checker_edges": 0,
+      "reject_blank": true
+    },
+    {
+      "type": "click_node",
+      "id": "mod:betterf3/betterf3.mods.edit",
+      "button": "left"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "type": "tree_has",
+      "id": "mod:betterf3/betterf3.edit.panel",
+      "nonzero_bounds": true
+    },
+    {
+      "type": "click_node",
+      "id": "mod:betterf3/betterf3.edit.color_x.swatch",
+      "button": "left"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "type": "click_node",
+      "id": "mod:betterf3/betterf3.edit.color_x.pal.p6",
+      "button": "left"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/screenshot?stage=final",
+      "expect_status": 200,
+      "expect_content_type": "image/png",
+      "save": "07_edit_coords_palette_720p.png"
+    },
+    {
+      "type": "pixel_sanity",
+      "file": "07_edit_coords_palette_720p.png",
+      "max_checker_edges": 400,
+      "reject_blank": true,
+      "max_magenta_px": 0
+    },
+    {
+      "type": "click_node",
+      "id": "mod:betterf3/betterf3.edit.color_x.hex",
+      "button": "left"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "Escape",
+        "action": "tap"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 2
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 5
+      }
+    },
+    {
+      "type": "tree_has",
+      "id": "mod:betterf3/betterf3.edit.panel",
+      "nonzero_bounds": true
+    },
+    {
+      "type": "click_node",
+      "id": "mod:betterf3/betterf3.edit.done",
+      "button": "left"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "type": "tree_has",
+      "id": "mod:betterf3/betterf3.mods.panel",
+      "nonzero_bounds": true
+    },
+    {
+      "type": "click_node",
+      "id": "mod:betterf3/betterf3.mods.add",
+      "button": "left"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "type": "tree_has",
+      "id": "mod:betterf3/betterf3.add.panel",
+      "nonzero_bounds": true
+    },
+    {
+      "type": "click_node",
+      "id": "mod:betterf3/betterf3.add.item.fps",
+      "button": "left"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/screenshot?stage=final",
+      "expect_status": 200,
+      "expect_content_type": "image/png",
+      "save": "08_add_module_720p.png"
+    },
+    {
+      "type": "pixel_sanity",
+      "file": "08_add_module_720p.png",
+      "max_checker_edges": 0,
+      "reject_blank": true
+    },
+    {
+      "type": "click_node",
+      "id": "mod:betterf3/betterf3.add.confirm",
+      "button": "left"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "type": "tree_has",
+      "id": "mod:betterf3/betterf3.mods.panel",
+      "nonzero_bounds": true
+    },
+    {
+      "type": "click_node",
+      "id": "mod:betterf3/betterf3.mods.delete",
+      "button": "left"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 5
+      }
+    },
+    {
+      "type": "click_node",
+      "id": "mod:betterf3/betterf3.mods.done",
+      "button": "left"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "type": "tree_has",
+      "id": "mod:betterf3/betterf3.root.panel",
+      "nonzero_bounds": true
+    },
+    {
+      "type": "click_node",
+      "id": "mod:betterf3/betterf3.root.right",
+      "button": "left"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "type": "tree_has",
+      "id": "mod:betterf3/betterf3.mods.panel",
+      "nonzero_bounds": true
+    },
+    {
+      "type": "click_node",
+      "id": "mod:betterf3/betterf3.mods.row.0",
+      "button": "left"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/screenshot?stage=final",
+      "expect_status": 200,
+      "expect_content_type": "image/png",
+      "save": "09_modules_right_720p.png"
+    },
+    {
+      "type": "pixel_sanity",
+      "file": "09_modules_right_720p.png",
+      "max_checker_edges": 0,
+      "reject_blank": true
+    },
+    {
+      "type": "click_node",
+      "id": "mod:betterf3/betterf3.mods.edit",
+      "button": "left"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "type": "tree_has",
+      "id": "mod:betterf3/betterf3.edit.panel",
+      "nonzero_bounds": true
+    },
+    {
+      "type": "click_node",
+      "id": "mod:betterf3/betterf3.edit.mem_color",
+      "button": "left"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "type": "click_node",
+      "id": "mod:betterf3/betterf3.edit.tf.input",
+      "button": "left"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "Backspace",
+        "action": "tap"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "Backspace",
+        "action": "tap"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "Backspace",
+        "action": "tap"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/screenshot?stage=final",
+      "expect_status": 200,
+      "expect_content_type": "image/png",
+      "save": "10_edit_system_720p.png"
+    },
+    {
+      "type": "pixel_sanity",
+      "file": "10_edit_system_720p.png",
+      "max_checker_edges": 0,
+      "reject_blank": true
+    },
+    {
+      "type": "click_node",
+      "id": "mod:betterf3/betterf3.edit.done",
+      "button": "left"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 5
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "Escape",
+        "action": "tap"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 2
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 5
+      }
+    },
+    {
+      "type": "tree_has",
+      "id": "mod:betterf3/betterf3.root.panel",
+      "nonzero_bounds": true
+    },
+    {
+      "method": "GET",
+      "path": "/screenshot?stage=final",
+      "expect_status": 200,
+      "expect_content_type": "image/png",
+      "save": "11_root_after_edits_720p.png"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "Escape",
+        "action": "tap"
+      }
+    },
+    {
+      "type": "wait_state",
+      "field": "client.screen_class",
+      "value": null,
+      "timeout_ms": 8000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 6
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "Escape",
+        "action": "tap"
+      }
+    },
+    {
+      "type": "wait_state",
+      "field": "client.screen_class",
+      "value": "net.minecraft.client.gui.screens.PauseScreen",
+      "timeout_ms": 8000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 5
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/screenshot?stage=final",
+      "expect_status": 200,
+      "expect_content_type": "image/png",
+      "save": "12_pause_clean_720p.png"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "Escape",
+        "action": "tap"
+      }
+    },
+    {
+      "type": "wait_state",
+      "field": "client.screen_class",
+      "value": null,
+      "timeout_ms": 8000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 45
+      }
+    }
+  ],
+  "assertions": [
+    {
+      "type": "state_eq",
+      "field": "mc_version",
+      "value": "26.4.1"
+    },
+    {
+      "type": "state_eq",
+      "field": "trap_count",
+      "value": 0
+    },
+    {
+      "type": "state_eq",
+      "field": "quarantined_count",
+      "value": 0
+    }
+  ]
+}

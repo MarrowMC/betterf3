@@ -1,0 +1,757 @@
+namespace betterf3
+
+// Comprehensive unit, edge-case, property, redaction, caching, and zero-alloc
+// budget tests for BetterF3.
+
+priv fn make_full_snapshot() -> DebugSnapshot {
+    let s: DebugSnapshot = DebugSnapshot.empty()
+    s.in_level = true
+    s.reduced_debug = false
+    s.game_time = 1000i64
+
+    s.mc_version_name = "26.4.1"
+    s.launched_version = "26.4.1"
+    s.client_brand = "vanilla"
+
+    s.has_fps = true
+    s.fps = 144i32
+    s.framerate_limit = UNLIMITED_FRAMERATE_CUTOFF
+    s.vsync = true
+
+    s.has_graphics = true
+    s.render_distance = 12i32
+    s.graphics_preset = "fancy"
+    s.clouds = .Fancy
+    s.biome_blend_radius = 2i32
+    s.post_effects.push("minecraft:blur")
+    s.post_effects.push("minecraft:invert")
+
+    s.has_integrated_server = true
+    s.smoothed_tick_ms = 12.6f64
+    s.has_connection = true
+    s.avg_packets_sent = 4.4f64
+    s.avg_packets_received = 19.7f64
+    s.tick_status = .Normal
+
+    s.has_camera = true
+    s.cam_x = -1234.567f64
+    s.cam_y = 64.12345f64
+    s.cam_z = 987.25f64
+    s.cam_yaw = 180.0f64
+    s.cam_pitch = -12.34f64
+    s.veh_x = s.cam_x
+    s.veh_y = s.cam_y
+    s.veh_z = s.cam_z
+
+    s.has_chunks = true
+    s.rendered_sections = 312i32
+    s.total_sections = 4096i32
+    s.smart_cull = true
+    s.has_section_dispatcher = true
+    s.pending_chunks = 3i32
+    s.pending_uploads = 2i32
+    s.available_buffers = 11i32
+    s.client_chunk_cache_cap = 961i32
+    s.loaded_chunks_client = 441i32
+    s.loaded_chunks_server = .Some(625i32)
+    s.forceloaded_chunks = 4i32
+    s.spawn_chunks = .Some(289i32)
+
+    s.dimension_id = "minecraft:overworld"
+    s.biome_id = "minecraft:cherry_grove"
+    s.client_chunk_loaded = true
+    s.has_client_light = true
+    s.light_total = 15u8
+    s.light_sky = 15u8
+    s.light_block = 7u8
+    s.has_server_light = true
+    s.server_light_sky = 14u8
+    s.server_light_block = 7u8
+    s.heightmaps_client.push(HeightmapEntry { label: "Surface", y: 68i32 })
+    s.heightmaps_client.push(HeightmapEntry { label: "Motion", y: 67i32 })
+    s.heightmaps_client.push(HeightmapEntry { label: "Skipped", y: -1i32 })
+    s.heightmaps_server.push(HeightmapEntry { label: "Ocean Floor", y: 63i32 })
+    s.has_local_difficulty = true
+    s.local_difficulty = 2.25f64
+    s.clamped_difficulty = 0.13f64
+    s.has_clock_time = true
+    s.overworld_clock_time = 54_321i64
+    s.slime_chunk = .Yes
+
+    s.has_entities = true
+    s.particles_str = "42"
+    s.rendered_entities = 9i32
+    s.total_entities = 57i32
+    s.has_mob_counts = true
+    s.mob_counts = [12i32, 8i32, 1i32, 2i32, 3i32, 4i32, 5i32, 6i32]
+
+    s.has_sounds = true
+    s.sounds_playing = 3i32
+    s.sounds_max = 247i32
+    s.ambient_playing = 1i32
+    s.ambient_max = 8i32
+    s.mood = .Some(0.426f64)
+
+    s.has_help_state = true
+    s.show_profiler_chart = true
+    s.show_fps_charts = false
+    s.show_network_charts = false
+
+    s.local_clock = .Some(LocalClock {
+        year: 2026i32
+        month: 12u8
+        day: 25u8
+        hour: 14u8
+        minute: 5u8
+        second: 9u8
+        millis: 73u16
+        day_of_week: 5u8
+    })
+    s.java_version = "25.0.1"
+    s.has_memory = true
+    s.mem_max_bytes = 4096u64 * 1024u64 * 1024u64
+    s.mem_total_bytes = 2048u64 * 1024u64 * 1024u64
+    s.mem_free_bytes = 1024u64 * 1024u64 * 1024u64
+    s.gc_collection_count = 7u64
+    s.cpu_info = "16x TestCPU"
+    s.has_display = true
+    s.window_w = 1280i32
+    s.window_h = 720i32
+    s.gpu_vendor = "TestVendor"
+    s.gpu_name = "TestGPU"
+    s.has_gpu_util = true
+    s.gpu_utilization_pct = 37.6f64
+    s.graphics_api = "Vulkan"
+    s.gpu_driver = "1.4.300"
+
+    let bp: Vec<PropEntry> = Vec.new<PropEntry>()
+    bp.push(PropEntry { key: "facing", value: "north", bool_kind: 0u8 })
+    bp.push(PropEntry { key: "waterlogged", value: "false", bool_kind: 2u8 })
+    bp.push(PropEntry { key: "lit", value: "true", bool_kind: 1u8 })
+    let bt: Vec<str> = Vec.new<str>()
+    bt.push("minecraft:stairs")
+    bt.push("#minecraft:wooden_stairs")
+    s.target_block = .Some(TargetBlockInfo {
+        x: -1230i32, y: 64i32, z: 985i32,
+        id: "minecraft:oak_stairs",
+        props: bp,
+        tags: bt,
+    })
+
+    let fp: Vec<PropEntry> = Vec.new<PropEntry>()
+    fp.push(PropEntry { key: "falling", value: "false", bool_kind: 2u8 })
+    let ft: Vec<str> = Vec.new<str>()
+    ft.push("minecraft:water")
+    s.target_fluid = .Some(TargetFluidInfo {
+        x: -1230i32, y: 64i32, z: 985i32,
+        id: "minecraft:water",
+        props: fp,
+        tags: ft,
+    })
+
+    let et: Vec<str> = Vec.new<str>()
+    et.push("minecraft:can_breathe_under_water")
+    s.target_entity = .Some(TargetEntityInfo {
+        id: "minecraft:axolotl",
+        tags: et,
+    })
+
+    s.misc_left.push(MiscEntryLine { text: "Minecraft 26.4.1", allowed_in_reduced: true })
+    s.misc_left.push(MiscEntryLine { text: "144 fps T: inf", allowed_in_reduced: true })
+    s.misc_left.push(MiscEntryLine { text: "Local 4 tx, 19 rx", allowed_in_reduced: true })
+    s.misc_left.push(MiscEntryLine { text: "Food Stats: Hunger 20", allowed_in_reduced: false })
+    s.misc_left.push(MiscEntryLine { text: "Vessel: 120 chunks", allowed_in_reduced: true })
+
+    s.misc_right.push(MiscEntryLine { text: "Java: 25.0.1", allowed_in_reduced: true })
+    s.misc_right.push(MiscEntryLine { text: "Display: 1280x720", allowed_in_reduced: true })
+    s.misc_right.push(MiscEntryLine { text: "TestGPU", allowed_in_reduced: true })
+    s.misc_right.push(MiscEntryLine { text: "Vulkan 1.4", allowed_in_reduced: true })
+    s.misc_right.push(MiscEntryLine { text: "Bloodstream: Active", allowed_in_reduced: true })
+    s.misc_right.push(MiscEntryLine { text: "SecretMod: -1234", allowed_in_reduced: false })
+    s.misc_right.push(MiscEntryLine { text: "§nTargeted Block: -1230, 64, 985", allowed_in_reduced: true })
+    s.misc_right.push(MiscEntryLine { text: "minecraft:oak_stairs", allowed_in_reduced: true })
+    s.misc_right.push(MiscEntryLine { text: "", allowed_in_reduced: true })
+    s.misc_right.push(MiscEntryLine { text: "AppleSkin: Sat 5.0", allowed_in_reduced: false })
+    s
+}
+
+priv fn join_plain(lines: [StyledLine]) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < lines.len() {
+        if i > 0u64 { out.push_byte('\n') }
+        out.push_str(lines[i].plain_text())
+        i += 1u64
+    }
+    bytes_to_str_lossless(out)
+}
+
+test "colors_hex_and_conversions" {
+    assert rgb_to_rgba(0xA0522Du32) == 0xA052_2DFFu32
+    assert rgb_to_rgba(0xFF00_AAFFu32) == 0x00AA_FFFFu32
+    assert argb_to_rgba(0x6F50_5050u32) == 0x5050_506Fu32
+    assert rgba_to_argb(argb_to_rgba(0x6F50_5050u32)) == 0x6F50_5050u32
+    assert format_hex_rgb(0x00AA_FFu32) == "#00AAFF"
+    assert format_hex_argb(0x6F50_5050u32) == "#6F505050"
+    assert parse_hex_rgb("#00aaff") == .Some(0x00AA_FFu32)
+    assert parse_hex_rgb("0xA0522D") == .Some(0xA052_2Du32)
+    assert parse_hex_rgb("FDFD96") == .Some(0xFDFD_96u32)
+    assert parse_hex_rgb("#f0a") == .Some(0xFF00_AAu32)
+    assert parse_hex_rgb("#12345") == .None
+    assert parse_hex_rgb("#GGGGGG") == .None
+    assert parse_hex_argb("#6F505050") == .Some(0x6F50_5050u32)
+    assert parse_hex_argb("#112233") == .Some(0xFF11_2233u32)
+    assert parse_hex_argb("nope") == .None
+    assert parse_argb_cfg("1867534416", 0u32) == 0x6F50_5050u32
+    assert parse_argb_cfg("-1", 0u32) == 0xFFFF_FFFFu32
+    assert parse_argb_cfg("-1601138544", 0u32) == 0xA090_9090u32
+    assert parse_argb_cfg("999999999999", 42u32) == 42u32
+    assert fps_tier(60i32) == .High
+    assert fps_tier(59i32) == .Medium
+    assert fps_tier(20i32) == .Medium
+    assert fps_tier(19i32) == .Low
+    assert percent_color_rgb(90i32) == MC_RED
+    assert percent_color_rgb(60i32) == MC_YELLOW
+    assert percent_color_rgb(59i32) == MC_GREEN
+}
+
+test "math_angles_coords_and_fixed_format" {
+    assert std.f64.abs(wrap_degrees(180.0f64) - (-180.0f64)) < 0.0001f64
+    assert std.f64.abs(wrap_degrees(270.0f64) - (-90.0f64)) < 0.0001f64
+    assert std.f64.abs(wrap_degrees(-270.0f64) - 90.0f64) < 0.0001f64
+    assert wrap_degrees(0.0f64 / 0.0f64) == 0.0f64
+    assert facing_from_yaw(0.0f64) == .South
+    assert facing_from_yaw(90.0f64) == .West
+    assert facing_from_yaw(180.0f64) == .North
+    assert facing_from_yaw(-90.0f64) == .East
+    assert block_to_chunk(-1i32) == -1i32
+    assert block_to_chunk(-16i32) == -1i32
+    assert block_to_chunk(-17i32) == -2i32
+    assert block_to_chunk(16i32) == 1i32
+    assert chunk_to_region(-1i32) == -1i32
+    assert chunk_to_region(-32i32) == -1i32
+    assert chunk_to_region(-33i32) == -2i32
+    assert format_f64_fixed(-0.0001f64, 3u32) == "0.000"
+    assert format_f64_fixed(-1234.567f64, 3u32) == "-1234.567"
+    assert format_f64_fixed(64.12345f64, 5u32) == "64.12345"
+    assert format_f64_fixed(0.0f64 / 0.0f64, 2u32) == "0.00"
+    assert format_f64_fixed(1.0f64 / 0.0f64, 1u32) == "0.0"
+    assert humanize_id("player_coords") == "Player coords"
+    assert humanize_id("server_tick") == "Server tick"
+}
+
+test "time_format_and_templates" {
+    let clk: LocalClock = LocalClock {
+        year: 2026i32, month: 12u8, day: 25u8,
+        hour: 14u8, minute: 5u8, second: 9u8, millis: 73u16, day_of_week: 5u8,
+    }
+    assert format_local_time(clk, "HH:mm:ss") == .Ok("14:05:09")
+    assert format_local_time(clk, "HH:mm") == .Ok("14:05")
+    assert format_local_time(clk, "hh:mm:ss a") == .Ok("02:05:09 PM")
+    assert format_local_time(clk, "yyyy-MM-dd'T'HH:mm:ss.SSS") == .Ok("2026-12-25T14:05:09.073")
+    assert format_local_time(clk, "EEE, MMM d ''yy") == .Ok("Fri, Dec 25 '26")
+    assert format_local_time(clk, "EEEE MMMM") == .Ok("Friday December")
+    assert format_local_time(clk, "k:K") == .Ok("14:2")
+    let mid: LocalClock = LocalClock.epoch()
+    assert format_local_time(mid, "hh:mm a / kk") == .Ok("12:00 AM / 24")
+    assert format_local_time(clk, "").is_err()
+    assert format_local_time(clk, "'unclosed").is_err()
+    assert format_local_time(clk, "HH:mm:QQQ").is_err()
+    assert format_local_time(clk, "HHH").is_err()
+
+    let args: Vec<str> = Vec.new<str>()
+    args.push("A")
+    args.push("B")
+    assert format_template("%2$$s then %1$$s (100%%)", args.view_of()) == "B then A (100%)"
+    assert format_template("%s at %.0f ms ticks", args.view_of()) == "A at B ms ticks"
+}
+
+test "animation_alloc_rate_velocity_and_slime_chunk" {
+    let a: AnimState = AnimState.new()
+    assert !a.visible && a.x_pos == START_X_POS
+    assert a.request_visible(true, true)
+    assert a.visible && !a.closing && a.x_pos == START_X_POS
+
+    // Throttled at 10 ms.
+    assert !a.step(100u64, true, 1.0f64)
+    let after1: i32 = a.x_pos
+    assert after1 < START_X_POS
+    assert !a.step(105u64, true, 1.0f64)
+    assert a.x_pos == after1
+
+    // Converges cleanly to 0 without going negative.
+    let t: u64 = 110u64
+    let steps: u32 = 0u32
+    while a.x_pos > 0i32 && steps < 200u32 {
+        let _done: bool = a.step(t, true, 1.0f64)
+        assert a.x_pos >= 0i32
+        t += 10u64
+        steps += 1u32
+    }
+    assert a.x_pos == 0i32 && a.visible
+
+    // Faster speed closes and completes at x_pos >= 300.
+    assert !a.request_visible(false, true)
+    assert a.closing && a.visible
+    // Re-open mid-close reverses smoothly.
+    let _d0: bool = a.step(t, true, 2.0f64)
+    t += 10u64
+    assert a.x_pos > 0i32
+    assert !a.request_visible(true, true)
+    assert !a.closing && a.visible
+    // Close to completion.
+    assert !a.request_visible(false, true)
+    let closed: bool = false
+    let cs: u32 = 0u32
+    while !closed && cs < 200u32 {
+        closed = a.step(t, true, 2.0f64)
+        t += 10u64
+        cs += 1u32
+    }
+    assert closed && !a.visible && !a.closing && a.x_pos == CLOSE_X_POS
+
+    // Instant when animations disabled.
+    assert a.request_visible(true, false)
+    assert a.visible && a.x_pos == 0i32
+    assert a.request_visible(false, false)
+    assert !a.visible
+
+    // AllocRateTracker: ignores <500ms and GC intervals.
+    let ar: AllocRateTracker = AllocRateTracker.new()
+    let mib: u64 = 1_048_576u64
+    assert ar.sample(1000u64, 100u64 * mib, 1u64) == 0i64
+    assert ar.sample(1200u64, 150u64 * mib, 1u64) == 0i64
+    let r1: i64 = ar.sample(1500u64, 125u64 * mib, 1u64)
+    assert r1 == 50i64 * 1_048_576i64
+    // GC occurred -> keep previous rate!
+    let r2: i64 = ar.sample(2000u64, 60u64 * mib, 2u64)
+    assert r2 == r1
+
+    // VelocityTracker: no first-frame origin spike, resets after >1 idle tick.
+    let vt: VelocityTracker = VelocityTracker.new()
+    let v0: VelocitySample = vt.update(true, 100.0f64, 64.0f64, 200.0f64, 10i64, 60i32)
+    assert v0.abs_speed == 0.0f64
+    let v1: VelocitySample = vt.update(true, 100.3f64, 64.0f64, 200.4f64, 11i64, 60i32)
+    assert std.f64.abs(v1.vx - 6.0f64) < 0.001f64
+    assert std.f64.abs(v1.vz - 8.0f64) < 0.001f64
+    assert std.f64.abs(v1.horiz_speed - 10.0f64) < 0.001f64
+    let v2: VelocitySample = vt.update(true, 100.3f64, 64.0f64, 200.4f64, 12i64, 60i32)
+    assert v2.horiz_speed > 9.9f64
+    let v3: VelocitySample = vt.update(true, 100.3f64, 64.0f64, 200.4f64, 13i64, 60i32)
+    assert v3.abs_speed == 0.0f64
+
+    // Debug key classification & distance cycling.
+    assert classify_debug_key(marrow.KEY_M, 0u8) == .OpenConfig
+    assert classify_debug_key(marrow.KEY_F, 0u8) == .CycleRenderDistance { invert: false }
+    assert classify_debug_key(marrow.KEY_F, marrow.MOD_SHIFT) == .CycleRenderDistance { invert: true }
+    assert classify_debug_key(marrow.KEY_F, marrow.MOD_CTRL) == .CycleSimulationDistance { invert: false }
+    assert classify_debug_key(marrow.KEY_F, marrow.MOD_CTRL | marrow.MOD_SHIFT) == .CycleSimulationDistance { invert: true }
+    assert classify_debug_key(marrow.KEY_B, 0u8) == .PassThrough
+    assert classify_debug_key(marrow.KEY_G, 0u8) == .PassThrough
+    assert classify_debug_key(marrow.KEY_H, 0u8) == .PassThrough
+    assert classify_debug_key(marrow.KEY_Q, 0u8) == .PassThrough
+    assert classify_debug_key(marrow.KEY_1, 0u8) == .PassThrough
+    assert classify_debug_key(marrow.KEY_F6, 0u8) == .PassThrough
+    assert cycle_render_distance(2i32, true) == 2i32
+    assert cycle_render_distance(32i32, false) == 32i32
+    assert cycle_render_distance(12i32, false) == 13i32
+    assert cycle_simulation_distance(5i32, true) == 5i32
+    assert cycle_simulation_distance(32i32, false) == 32i32
+    assert cycle_simulation_distance(10i32, true) == 9i32
+
+    // Exact Java WorldgenRandom.seedSlimeChunk vectors (including i32 overflow & i64::MIN).
+    assert is_slime_chunk(-5i32, 2i32, 12345i64)
+    assert is_slime_chunk(-4i32, 0i32, 12345i64)
+    assert is_slime_chunk(-3i32, 7i32, 12345i64)
+    assert is_slime_chunk(-2i32, -4i32, 12345i64)
+    assert !is_slime_chunk(0i32, 0i32, 0i64)
+    assert !is_slime_chunk(-5i32, -7i32, 12345i64)
+    assert !is_slime_chunk(50000i32, -50000i32, 123456789012345i64)
+    assert !is_slime_chunk(-123456i32, 654321i32, -987654321098765i64)
+    assert !is_slime_chunk(0i32, 0i32, -9223372036854775807i64 - 1i64)
+
+    // LinePlate geometry.
+    let lp: LinePlate = compute_line_plate(640.0f32, 1.0f64, 2u64, 100.0f32, .Left, true, 10i32)
+    assert lp.text_x == -8.0f32 && lp.text_y == 20.0f32
+    assert lp.bg.x == -9.0f32 && lp.bg.y == 19.0f32 && lp.bg.w == 102.0f32 && lp.bg.h == 9.0f32
+    let rp: LinePlate = compute_line_plate(640.0f32, 1.0f64, 0u64, 100.0f32, .Right, false, 50i32)
+    assert rp.text_x == 538.0f32 && rp.text_y == 2.0f32
+    assert rp.bg.x == 537.0f32 && rp.bg.w == 102.0f32
+}
+
+test "all_15_modules_format_accurately" {
+    let s: DebugSnapshot = make_full_snapshot()
+    let vel: VelocitySample = VelocitySample { vx: 1.5f64, vy: 0.0f64, vz: -2.0f64, abs_speed: 2.5f64, horiz_speed: 2.5f64 }
+    let rate: i64 = 32i64 * 1_048_576i64
+
+    let mc: Vec<StyledLine> = format_module_en(ModuleConfig.defaults(.Minecraft), s, vel, rate, false)
+    assert mc.len() == 1u64
+    assert mc[0u64].plain_text() == "Minecraft 26.4.1 (26.4.1/vanilla)"
+    assert mc[0u64].spans[0u64].rgb == COLOR_MINECRAFT_NAME
+
+    let fps: Vec<StyledLine> = format_module_en(ModuleConfig.defaults(.Fps), s, vel, rate, false)
+    assert fps.len() == 1u64
+    assert fps[0u64].plain_text() == "144 fps / Unlimited fps with V-Sync"
+    assert fps[0u64].spans[0u64].rgb == MC_GREEN
+
+    let gfx: str = join_plain(format_module_en(ModuleConfig.defaults(.Graphics), s, vel, rate, false).view_of())
+    assert gfx.contains("Render Distance: 12")
+    assert gfx.contains("Graphics: Fancy")
+    assert gfx.contains("Clouds: Fancy")
+    assert gfx.contains("Biome Blend Radius: 2")
+    assert gfx.contains("Shader: minecraft:blur, minecraft:invert")
+
+    let srv: str = join_plain(format_module_en(ModuleConfig.defaults(.Server), s, vel, rate, false).view_of())
+    assert srv.contains("Integrated Server at 13 ms ticks")
+    assert srv.contains("Packets Sent: 4")
+    assert srv.contains("Packets Received: 20")
+    assert srv.contains("Tick Manager Status: running")
+
+    let crd: str = join_plain(format_module_en(ModuleConfig.defaults(.Coords), s, vel, rate, false).view_of())
+    assert crd.contains("XYZ: -1234.567  64.12345  987.250")
+    assert crd.contains("Block: -1235  64  987")
+    assert crd.contains("Chunk Relative: 13  0  11")
+    assert crd.contains("Chunk Coordinates: -78  4  61")
+    assert crd.contains("Velocity: 1.500  0.000  -2.000")
+    assert crd.contains("Absolute Velocity: 2.500")
+    assert crd.contains("Horizontal Velocity: 2.500")
+
+    let chk: str = join_plain(format_module_en(ModuleConfig.defaults(.Chunks), s, vel, rate, false).view_of())
+    assert chk.contains("Chunk Sections rendered/total: 312/4096")
+    assert chk.contains("Chunk Culling: Enabled")
+    assert chk.contains("Client Chunk Cache: 961")
+    assert chk.contains("Loaded Chunks: 441")
+    assert chk.contains("Loaded Chunks (Server): 625")
+    assert chk.contains("Forceloaded Chunks: 4")
+    assert chk.contains("Spawn Chunks: 289")
+    assert chk.contains("Region File: r.-3.1.mca (18, 29)")
+
+    let loc: str = join_plain(format_module_en(ModuleConfig.defaults(.Location), s, vel, rate, false).view_of())
+    assert loc.contains("Dimension: minecraft:overworld")
+    assert loc.contains("Facing: North (Towards negative Z)")
+    assert loc.contains("Rotation: Yaw: -180.0  Pitch: -12.3")
+    assert loc.contains("Light: Total: 15  Sky: 15  Block: 7")
+    assert loc.contains("Light (Server): Sky: 14  Block: 7")
+    assert loc.contains("Highest Block: Surface: 68  Motion: 67")
+    assert !loc.contains("Skipped")
+    assert loc.contains("Highest Block (Server): Ocean Floor: 63")
+    assert loc.contains("Biome: minecraft:cherry_grove")
+    assert loc.contains("Local Difficulty: 2.25  Clamped: 0.13")
+    assert loc.contains("Current Day Ticks: 6321")
+    assert loc.contains("Days Played: 2")
+    assert loc.contains("Slime Chunk: true")
+
+    let ent: str = join_plain(format_module_en(ModuleConfig.defaults(.Entity), s, vel, rate, false).view_of())
+    assert ent.contains("Particles: 42")
+    assert ent.contains("Entities rendered/total: 9/57")
+    assert ent.contains("Monsters: 12")
+    assert ent.contains("Axolotls: 2")
+    assert ent.contains("Underground Water Creatures: 3")
+    assert ent.contains("Misc: 6")
+
+    let snd: str = join_plain(format_module_en(ModuleConfig.defaults(.Sound), s, vel, rate, false).view_of())
+    assert snd.contains("Sounds playing/maximum: 3/247")
+    assert snd.contains("Ambient Sounds playing/maximum: 1/8")
+    assert snd.contains("Mood: 43%")
+
+    let hlp: str = join_plain(format_module_en(ModuleConfig.defaults(.Help), s, vel, rate, false).view_of())
+    assert hlp.contains("Pie Graph (F3+1): Visible")
+    assert hlp.contains("FPS / TPS (F3+2): Hidden")
+    assert hlp.contains("Ping / Bandwidth (F3+3): Hidden")
+    assert hlp.contains("For help: Press F3 + Q")
+
+    let sys: str = join_plain(format_module_en(ModuleConfig.defaults(.System), s, vel, rate, false).view_of())
+    assert sys.contains("Current Time: 14:05:09")
+    assert sys.contains("Java Version: 25.0.1")
+    assert sys.contains("Memory Usage:  25% 1024/4096 MB")
+    assert sys.contains("Allocation Rate:  32 MB/s")
+    assert sys.contains("Allocated Memory:  50% 2048MB")
+    assert sys.contains("CPU: 16x TestCPU")
+    assert sys.contains("Display: 1280 x 720 (TestVendor)")
+    assert sys.contains("GPU: TestGPU")
+    assert sys.contains("GPU Utilization: 38%")
+    assert sys.contains("Graphics API: Vulkan")
+    assert sys.contains("GPU Driver: 1.4.300")
+
+    let tgt: str = join_plain(format_module_en(ModuleConfig.defaults(.Target), s, vel, rate, false).view_of())
+    assert tgt.contains("Targeted Block: -1230, 64, 985")
+    assert tgt.contains("Block ID: minecraft:oak_stairs")
+    assert tgt.contains("facing: north")
+    assert tgt.contains("waterlogged: false")
+    assert tgt.contains("#minecraft:stairs")
+    assert tgt.contains("#minecraft:wooden_stairs")
+    assert tgt.contains("Targeted Fluid: -1230, 64, 985")
+    assert tgt.contains("Fluid ID: minecraft:water")
+    assert tgt.contains("Targeted Entity: minecraft:axolotl")
+    assert tgt.contains("#minecraft:can_breathe_under_water")
+
+    let ml: str = join_plain(format_module_en(ModuleConfig.defaults(.MiscLeft), s, vel, rate, false).view_of())
+    assert ml.contains("Food Stats: Hunger 20")
+    assert ml.contains("Vessel: 120 chunks")
+    assert !ml.contains("Minecraft 26.4.1")
+    assert !ml.contains("144 fps")
+    assert !ml.contains("4 tx")
+
+    let mr: str = join_plain(format_module_en(ModuleConfig.defaults(.MiscRight), s, vel, rate, false).view_of())
+    assert mr.contains("BetterF3 Version: 0.0.1")
+    assert mr.contains("Bloodstream: Active")
+    assert mr.contains("AppleSkin: Sat 5.0")
+    assert !mr.contains("Java:")
+    assert !mr.contains("Display:")
+    assert !mr.contains("TestGPU")
+    assert !mr.contains("Vulkan 1.4")
+    assert !mr.contains("oak_stairs")
+
+    let emp_cfg: ModuleConfig = ModuleConfig.defaults(.Empty)
+    emp_cfg.empty_lines = 4u32
+    let emp: Vec<StyledLine> = format_module_en(emp_cfg, s, vel, rate, false)
+    assert emp.len() == 4u64
+    assert emp[0u64].is_empty()
+
+    // Empty snapshot emits zero fabricated telemetry.
+    let empty_s: DebugSnapshot = DebugSnapshot.empty()
+    assert format_module_en(ModuleConfig.defaults(.Fps), empty_s, VelocitySample.zero(), 0i64, false).len() == 0u64
+    assert format_module_en(ModuleConfig.defaults(.System), empty_s, VelocitySample.zero(), 0i64, false).len() == 0u64
+    assert format_module_en(ModuleConfig.defaults(.Chunks), empty_s, VelocitySample.zero(), 0i64, false).len() == 0u64
+    assert format_module_en(ModuleConfig.defaults(.Sound), empty_s, VelocitySample.zero(), 0i64, false).len() == 0u64
+    assert format_module_en(ModuleConfig.defaults(.Coords), empty_s, VelocitySample.zero(), 0i64, false).len() == 0u64
+    assert format_module_en(ModuleConfig.defaults(.Target), empty_s, VelocitySample.zero(), 0i64, false).len() == 0u64
+}
+
+test "reduced_debug_info_strict_redaction_invariant" {
+    let s: DebugSnapshot = make_full_snapshot()
+    let vel: VelocitySample = VelocitySample { vx: 7.777f64, vy: 1.111f64, vz: -3.333f64, abs_speed: 8.5f64, horiz_speed: 8.4f64 }
+    let kinds: Vec<ModuleKind> = all_module_kinds()
+    let all_out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < kinds.len() {
+        let lines: Vec<StyledLine> = format_module_en(ModuleConfig.defaults(kinds[i]), s, vel, 0i64, true)
+        all_out.push_str(join_plain(lines.view_of()))
+        all_out.push_byte('\n')
+        i += 1u64
+    }
+    let text: str = bytes_to_str_lossless(all_out)
+
+    // Must NEVER leak coordinates, chunk coords, region file, velocity, location,
+    // biome, light, heightmaps, difficulty, slime chunk, mob counts, sound, mood,
+    // targeted block/fluid/entity, or disallowed third-party entries.
+    assert !text.contains("-1234")
+    assert !text.contains("-1235")
+    assert !text.contains("987")
+    assert !text.contains("-78")
+    assert !text.contains("r.-3.1.mca")
+    assert !text.contains("7.777")
+    assert !text.contains("Velocity")
+    assert !text.contains("cherry_grove")
+    assert !text.contains("overworld")
+    assert !text.contains("Facing")
+    assert !text.contains("Rotation")
+    assert !text.contains("Local Difficulty")
+    assert !text.contains("Slime Chunk")
+    assert !text.contains("Highest Block")
+    assert !text.contains("Monsters:")
+    assert !text.contains("Mood:")
+    assert !text.contains("Sounds playing")
+    assert !text.contains("oak_stairs")
+    assert !text.contains("axolotl")
+    assert !text.contains("Targeted")
+    assert !text.contains("Food Stats")
+    assert !text.contains("SecretMod")
+    assert !text.contains("AppleSkin")
+    assert !text.contains("minecraft:blur")
+    assert !text.contains("Chunk Culling")
+
+    // Permitted lines remain present.
+    assert text.contains("Minecraft 26.4.1")
+    assert text.contains("144 fps")
+    assert text.contains("Chunk Relative: 13  0  11")
+    assert text.contains("Render Distance: 12")
+    assert text.contains("Biome Blend Radius: 2")
+    assert text.contains("Vessel: 120 chunks")
+    assert text.contains("Bloodstream: Active")
+
+    // Fail-closed when only snap.reduced_debug is true.
+    s.reduced_debug = true
+    assert format_module_en(ModuleConfig.defaults(.Location), s, vel, 0i64, false).len() == 0u64
+    assert format_module_en(ModuleConfig.defaults(.Target), s, vel, 0i64, false).len() == 0u64
+    assert format_module_en(ModuleConfig.defaults(.Sound), s, vel, 0i64, false).len() == 0u64
+}
+
+test "module_caching_matches_upstream_tests" {
+    assert ModuleKind.Coords.updates_every_frame()
+    assert ModuleKind.Location.updates_every_frame()
+    assert ModuleKind.Target.updates_every_frame()
+    assert ModuleKind.Server.updates_every_frame()
+    assert !ModuleKind.Minecraft.updates_every_frame()
+    assert !ModuleKind.Graphics.updates_every_frame()
+    assert !ModuleKind.Empty.updates_every_frame()
+
+    let s: DebugSnapshot = make_full_snapshot()
+    let loc: LocaleOverrides = LocaleOverrides.empty()
+    let vel: VelocitySample = VelocitySample.zero()
+    let fps_cfg: ModuleConfig = ModuleConfig.defaults(.Fps)
+    let e: ModuleCacheEntry = ModuleCacheEntry.new()
+
+    // 1. Caches when unchanged.
+    e.refresh(fps_cfg, s, vel, 0i64, false, true, 100u64, loc)
+    e.refresh(fps_cfg, s, vel, 0i64, false, true, 116u64, loc)
+    assert e.format_calls == 1u64
+
+    // 2. Invalidates when marked dirty.
+    e.mark_dirty()
+    e.refresh(fps_cfg, s, vel, 0i64, false, true, 132u64, loc)
+    assert e.format_calls == 2u64
+
+    // 3. Recomputes when reduced_debug flips.
+    e.refresh(fps_cfg, s, vel, 0i64, true, true, 148u64, loc)
+    assert e.format_calls == 3u64
+
+    // 4. Recomputes when state changes.
+    s.fps = 120i32
+    e.refresh(fps_cfg, s, vel, 0i64, true, true, 164u64, loc)
+    assert e.format_calls == 4u64
+
+    // 5. Bypasses cache when performance_optimizations is false.
+    e.refresh(fps_cfg, s, vel, 0i64, true, false, 180u64, loc)
+    e.refresh(fps_cfg, s, vel, 0i64, true, false, 196u64, loc)
+    assert e.format_calls == 6u64
+
+    // 6. Static module throttled to 250 ms.
+    let ge: ModuleCacheEntry = ModuleCacheEntry.new()
+    let gcfg: ModuleConfig = ModuleConfig.defaults(.Graphics)
+    ge.refresh(gcfg, s, vel, 0i64, false, true, 1000u64, loc)
+    assert ge.format_calls == 1u64
+    s.render_distance = 16i32
+    ge.refresh(gcfg, s, vel, 0i64, false, true, 1100u64, loc)
+    assert ge.format_calls == 1u64
+    ge.refresh(gcfg, s, vel, 0i64, false, true, 1250u64, loc)
+    assert ge.format_calls == 2u64
+}
+
+test "config_json_roundtrip_legacy_and_corrupt_rejection" {
+    let cfg: Config = Config.defaults()
+    assert cfg.modules_left.len() == 12u64
+    assert cfg.modules_right.len() == 4u64
+    cfg.general.performance_optimizations = false
+    cfg.general.space_modules = true
+    cfg.general.animation_speed = 2.25f64
+    cfg.general.font_scale = 0.75f64
+    cfg.general.background_color = 0xCC10_2030u32
+    cfg.general.set_always_show_tps(true)
+    cfg.general.set_always_show_ping(true)
+    assert !cfg.general.always_show_tps && cfg.general.always_show_ping
+
+    // Customize SystemModule (matches upstream ModConfigFileSystemModulePersistenceTest).
+    let sys: ModuleConfig = cfg.modules_right[0u64].clone()
+    assert sys.kind == .System
+    sys.memory_color_toggle = false
+    sys.time_format = "HH:mm"
+    sys.set_line_enabled(5u32, false)
+    cfg.modules_right[0u64] = sys
+
+    // Customize CoordsModule colors.
+    let crd: ModuleConfig = cfg.modules_left[4u64].clone()
+    assert crd.kind == .Coords
+    crd.color_a = 0x112233u32
+    crd.color_b = 0x445566u32
+    crd.color_c = 0x778899u32
+    cfg.modules_left[4u64] = crd
+
+    let encoded: str = encode_config_json(cfg)
+    let .Some(decoded) = decode_config_json(encoded) else {
+        assert false
+        return
+    }
+    assert decoded.equals(cfg)
+
+    // Legacy `modules` + `modules_left_order` migration.
+    let legacy: str = "{\"general\":{\"disable_mod\":true,\"background_color\":-1,\"modules_left_order\":[\"fps\",\"minecraft\"]},\"modules\":{\"fps\":{\"color_high\":12345,\"enabled\":false}}}"
+    let .Some(lcfg) = decode_config_json(legacy) else {
+        assert false
+        return
+    }
+    assert lcfg.general.disable_mod
+    assert lcfg.general.background_color == 0xFFFF_FFFFu32
+    assert lcfg.modules_left.len() == 2u64
+    assert lcfg.modules_left[0u64].kind == .Fps
+    assert lcfg.modules_left[0u64].color_a == 12345u32
+    assert !lcfg.modules_left[0u64].enabled
+    assert lcfg.modules_left[1u64].kind == .Minecraft
+
+    // Unknown module name maps to EmptyModule; empty_lines clamped to 1..=20; invalid time_format falls back.
+    let .Some(unk) = decode_modules_json("[{\"name\":\"nonexistent\",\"empty_lines\":999},{\"name\":\"system\",\"time_format\":\"QQQ\"}]") else {
+        assert false
+        return
+    }
+    assert unk.len() == 2u64
+    assert unk[0u64].kind == .Empty && unk[0u64].empty_lines == 20u32
+    assert unk[1u64].kind == .System && unk[1u64].time_format == DEFAULT_TIME_FORMAT
+
+    // Every prefix truncation of a valid encoded JSON must fail closed with zero traps.
+    let sample: str = encode_modules_json(cfg.modules_right.view_of())
+    let cut: u64 = 0u64
+    while cut < sample.len() {
+        let prefix: str = sample[0u64..cut].clone()
+        assert decode_modules_json(prefix).is_none()
+        cut += 1u64
+    }
+
+    // Corrupt / deeply nested / trailing garbage / NaN / bad escapes rejected.
+    assert decode_config_json("").is_none()
+    assert decode_config_json("{}}").is_none()
+    assert decode_config_json("{\"general\":{\"fontScale\":NaN}}").is_none()
+    assert decode_config_json("{\"general\":{\"fontScale\":01}}").is_none()
+    assert decode_config_json("{\"x\":\"\\uD800\"}").is_none()
+    assert decode_config_json("{\"x\":[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]}").is_none()
+    assert decode_modules_json("[{\"name\":\"fps\"},]").is_none()
+}
+
+test "legacy_section_sign_and_visibility_gating" {
+    let parsed: StyledLine = parse_legacy_spans("§aHello §l§cWorld§r!", MC_WHITE)
+    assert parsed.plain_text() == "Hello World!"
+    assert parsed.spans.len() == 3u64
+    assert parsed.spans[0u64].rgb == MC_GREEN
+    assert parsed.spans[1u64].rgb == MC_RED && !parsed.spans[1u64].bold // color resets bold in MC
+    assert parsed.spans[2u64].rgb == MC_WHITE
+
+    let g: GeneralOptions = GeneralOptions.defaults()
+    assert should_render_debug_hud(g, true, false, true, false, .None)
+    assert should_render_debug_hud(g, true, false, true, false, .Chat)
+    assert should_render_debug_hud(g, true, false, true, false, .Modules)
+    assert !should_render_debug_hud(g, true, false, true, false, .Other)
+    assert !should_render_debug_hud(g, true, true, true, false, .None)
+    assert should_render_debug_hud(g, true, false, false, true, .None)
+    assert !should_render_debug_hud(g, false, false, true, false, .None)
+    g.disable_mod = true
+    assert !should_render_debug_hud(g, true, false, true, false, .None)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_hot_probe(cfg: ModuleConfig, snap: DebugSnapshot, g: GeneralOptions) -> u64 {
+    let a: AnimState = AnimState.new()
+    let _r: bool = a.request_visible(true, true)
+    let _s: bool = a.step(100u64, true, 1.5f64)
+    let ar: AllocRateTracker = AllocRateTracker.new()
+    let _rate: i64 = ar.sample(1000u64, 1024u64, 0u64)
+    let vt: VelocityTracker = VelocityTracker.new()
+    let vel: VelocitySample = vt.update(true, 1.0f64, 2.0f64, 3.0f64, 1i64, 60i32)
+    let _p: LinePlate = compute_line_plate(640.0f32, 1.0f64, 0u64, 80.0f32, .Right, true, a.x_pos)
+    let _sl: bool = is_slime_chunk(-5i32, 2i32, 12345i64)
+    let _vis: bool = should_render_debug_hud(g, true, false, true, false, .None)
+    let _k: DebugKeyAction = classify_debug_key(marrow.KEY_F, marrow.MOD_CTRL)
+    let _c: u32 = argb_to_rgba(g.background_color)
+    module_state_hash(cfg, snap, vel, 0i64)
+}
+
+test "hot_paths_zero_heap_allocs" {
+    let snap: DebugSnapshot = make_full_snapshot()
+    let g: GeneralOptions = GeneralOptions.defaults()
+    let kinds: Vec<ModuleKind> = all_module_kinds()
+    let i: u64 = 0u64
+    while i < kinds.len() {
+        let cfg: ModuleConfig = ModuleConfig.defaults(kinds[i])
+        let h: u64 = zero_alloc_hot_probe(cfg, snap, g)
+        assert h != 0u64
+        i += 1u64
+    }
+}

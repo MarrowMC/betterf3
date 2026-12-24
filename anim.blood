@@ -1,0 +1,465 @@
+namespace betterf3
+
+// Zero-allocation animation, telemetry trackers, debug-key helpers, line-plate
+// layout geometry, and exact vanilla slime-chunk LCG.
+
+/// Slide-in / slide-out animation state matching upstream `Utils` + `DebugMixin`
+/// + `DebugScreenEntryListMixin`.
+@derive(Copy, Eq)
+pub struct AnimState {
+    /// Current horizontal offset in scaled GUI pixels (`0` = resting, `200` = start, `>= 300` = closed).
+    pub x_pos: i32
+    /// Monotonic timestamp (ms) of the last animation step.
+    pub last_update_ms: u64
+    /// `true` while sliding out before setting `visible = false`.
+    pub closing: bool
+    /// `true` while the BetterF3 overlay is logically visible (including during slide-out).
+    pub visible: bool
+}
+
+/// Returns a closed `AnimState` positioned at `START_X_POS`.
+@budget(max_heap_allocs: 0)
+pub fn AnimState.new() -> AnimState {
+    AnimState {
+        x_pos: START_X_POS
+        last_update_ms: 0u64
+        closing: false
+        visible: false
+    }
+}
+
+/// Resets animation state to closed (called on world load and shutdown).
+@budget(max_heap_allocs: 0)
+pub fn AnimState.reset(mut st: AnimState) {
+    st.x_pos = START_X_POS
+    st.last_update_ms = 0u64
+    st.closing = false
+    st.visible = false
+}
+
+/// Applies a requested F3 overlay visibility transition (matching `DebugScreenEntryListMixin`).
+/// Returns `true` if the underlying `visible` flag changed immediately.
+@budget(max_heap_allocs: 0)
+pub fn AnimState.request_visible(mut st: AnimState, want_visible: bool, animations_enabled: bool) -> bool {
+    if !animations_enabled {
+        let changed: bool = st.visible != want_visible || st.closing
+        st.visible = want_visible
+        st.closing = false
+        st.x_pos = if want_visible { 0i32 } else { START_X_POS }
+        return changed
+    }
+    if want_visible {
+        if !st.visible {
+            st.closing = false
+            st.x_pos = START_X_POS
+            st.visible = true
+            st.last_update_ms = 0u64
+            return true
+        }
+        if st.closing {
+            // Re-opening mid-close reverses smoothly from the current offset.
+            st.closing = false
+            return false
+        }
+        false
+    } else {
+        if st.visible && !st.closing {
+            st.closing = true
+        }
+        false
+    }
+}
+
+/// Advances the slide animation at monotonic time `now_ms`.
+/// Returns `true` on the exact step when a closing animation completes (`x_pos >= 300`).
+@budget(max_heap_allocs: 0)
+pub fn AnimState.step(mut st: AnimState, now_ms: u64, animations_enabled: bool, animation_speed: f64) -> bool {
+    if !animations_enabled {
+        if st.closing {
+            st.closing = false
+            st.visible = false
+            st.x_pos = START_X_POS
+            return true
+        }
+        st.x_pos = if st.visible { 0i32 } else { START_X_POS }
+        return false
+    }
+    if !st.visible {
+        return false
+    }
+    if st.x_pos == 0i32 && !st.closing {
+        return false
+    }
+    if st.last_update_ms != 0u64 && now_ms < st.last_update_ms + ANIM_STEP_INTERVAL_MS {
+        return false
+    }
+    let speed: f64 = clamp_f64_finite(animation_speed, MIN_ANIMATION_SPEED, MAX_ANIMATION_SPEED, 1.0f64)
+    let delta: i32 = ((START_X_POS / 2i32 + st.x_pos) / 10i32) - 9i32
+    if st.x_pos != 0i32 && !st.closing {
+        let div: i32 = std.f64.floor(st.x_pos.to_f64() / speed).to_i32()
+        let step_i: i32 = if delta <= 0i32 { 1i32 } else { delta }
+        let next: i32 = div - step_i
+        st.x_pos = if next < 0i32 { 0i32 } else { next }
+    }
+    let finished_close: bool = false
+    if st.closing {
+        let step_i: i32 = if delta <= 0i32 { 1i32 } else { delta }
+        let added: i32 = st.x_pos + step_i
+        let scaled: f64 = added.to_f64() * speed
+        let next: i32 = if scaled >= CLOSE_X_POS.to_f64() {
+            CLOSE_X_POS
+        } else {
+            std.f64.floor(scaled).to_i32()
+        }
+        st.x_pos = next
+        if st.x_pos >= CLOSE_X_POS {
+            st.closing = false
+            st.visible = false
+            finished_close = true
+        }
+    }
+    st.last_update_ms = now_ms
+    finished_close
+}
+
+/// GC-aware JVM heap allocation-rate tracker matching upstream `SystemModule.allocationRate`.
+@derive(Copy, Eq)
+pub struct AllocRateTracker {
+    /// Last sample timestamp in milliseconds (`0` before first sample).
+    pub last_calc_ms: u64
+    /// Heap bytes used at the last sample.
+    pub last_used_bytes: u64
+    /// Sum of GC collection counts at the last sample.
+    pub last_gc_count: u64
+    /// Most recently computed allocation rate in bytes per second.
+    pub rate_bytes_per_sec: i64
+    /// `true` once at least one sample has been recorded.
+    pub initialized: bool
+}
+
+/// Returns a fresh `AllocRateTracker`.
+@budget(max_heap_allocs: 0)
+pub fn AllocRateTracker.new() -> AllocRateTracker {
+    AllocRateTracker {
+        last_calc_ms: 0u64
+        last_used_bytes: 0u64
+        last_gc_count: 0u64
+        rate_bytes_per_sec: 0i64
+        initialized: false
+    }
+}
+
+/// Clears tracked samples.
+@budget(max_heap_allocs: 0)
+pub fn AllocRateTracker.reset(mut tr: AllocRateTracker) {
+    tr.last_calc_ms = 0u64
+    tr.last_used_bytes = 0u64
+    tr.last_gc_count = 0u64
+    tr.rate_bytes_per_sec = 0i64
+    tr.initialized = false
+}
+
+/// Updates the allocation rate every `500 ms` when no GC occurred between samples.
+/// Returns the current rate in bytes per second.
+@budget(max_heap_allocs: 0)
+pub fn AllocRateTracker.sample(mut tr: AllocRateTracker, now_ms: u64, used_bytes: u64, gc_count: u64) -> i64 {
+    if !tr.initialized {
+        tr.last_calc_ms = now_ms
+        tr.last_used_bytes = used_bytes
+        tr.last_gc_count = gc_count
+        tr.initialized = true
+        return tr.rate_bytes_per_sec
+    }
+    if now_ms >= tr.last_calc_ms + ALLOC_RATE_INTERVAL_MS {
+        let elapsed: u64 = now_ms - tr.last_calc_ms
+        if elapsed > 0u64 && gc_count == tr.last_gc_count {
+            let factor: f64 = 1000.0f64 / elapsed.to_f64()
+            let diff: f64 = if used_bytes >= tr.last_used_bytes {
+                (used_bytes - tr.last_used_bytes).to_f64()
+            } else {
+                -((tr.last_used_bytes - used_bytes).to_f64())
+            }
+            tr.rate_bytes_per_sec = round_f64_to_i64(diff * factor)
+        }
+        tr.last_calc_ms = now_ms
+        tr.last_used_bytes = used_bytes
+        tr.last_gc_count = gc_count
+    }
+    tr.rate_bytes_per_sec
+}
+
+/// Sampled velocity vector (blocks/second) for `CoordsModule`.
+@derive(Copy, Eq)
+pub struct VelocitySample {
+    /// X velocity in blocks/second.
+    pub vx: f64
+    /// Y velocity in blocks/second.
+    pub vy: f64
+    /// Z velocity in blocks/second.
+    pub vz: f64
+    /// 3D speed magnitude in blocks/second.
+    pub abs_speed: f64
+    /// Horizontal (XZ) speed magnitude in blocks/second.
+    pub horiz_speed: f64
+}
+
+/// Returns a zeroed `VelocitySample`.
+@budget(max_heap_allocs: 0)
+pub fn VelocitySample.zero() -> VelocitySample {
+    VelocitySample {
+        vx: 0.0f64
+        vy: 0.0f64
+        vz: 0.0f64
+        abs_speed: 0.0f64
+        horiz_speed: 0.0f64
+    }
+}
+
+/// Per-tick position-delta velocity tracker matching upstream `CoordsModule`.
+@derive(Copy, Eq)
+pub struct VelocityTracker {
+    /// Previous root-vehicle X.
+    pub prev_x: f64
+    /// Previous root-vehicle Y.
+    pub prev_y: f64
+    /// Previous root-vehicle Z.
+    pub prev_z: f64
+    /// Last per-step X delta (`cur - prev`).
+    pub dx: f64
+    /// Last per-step Y delta (`cur - prev`).
+    pub dy: f64
+    /// Last per-step Z delta (`cur - prev`).
+    pub dz: f64
+    /// `game_time` of the last observed position change.
+    pub last_change_tick: i64
+    /// `true` once the first position has been recorded.
+    pub initialized: bool
+}
+
+/// Returns a fresh `VelocityTracker`.
+@budget(max_heap_allocs: 0)
+pub fn VelocityTracker.new() -> VelocityTracker {
+    VelocityTracker {
+        prev_x: 0.0f64
+        prev_y: 0.0f64
+        prev_z: 0.0f64
+        dx: 0.0f64
+        dy: 0.0f64
+        dz: 0.0f64
+        last_change_tick: 0i64
+        initialized: false
+    }
+}
+
+/// Clears tracked position and velocity (called on world load and shutdown).
+@budget(max_heap_allocs: 0)
+pub fn VelocityTracker.reset(mut tr: VelocityTracker) {
+    tr.prev_x = 0.0f64
+    tr.prev_y = 0.0f64
+    tr.prev_z = 0.0f64
+    tr.dx = 0.0f64
+    tr.dy = 0.0f64
+    tr.dz = 0.0f64
+    tr.last_change_tick = 0i64
+    tr.initialized = false
+}
+
+/// Updates the tracker with the root vehicle's current position, `game_time`, and `fps`.
+/// Uses `min(max(fps, 0), 20)` as the multiplier (matching upstream `CoordsModule`) and
+/// reports `cur - prev` (true signed motion direction; avoids the initial-frame origin spike).
+@budget(max_heap_allocs: 0)
+pub fn VelocityTracker.update(
+    mut tr: VelocityTracker,
+    in_level: bool,
+    x: f64,
+    y: f64,
+    z: f64,
+    game_time: i64,
+    fps: i32,
+) -> VelocitySample {
+    if !in_level || !std.f64.is_finite(x) || !std.f64.is_finite(y) || !std.f64.is_finite(z) {
+        tr.dx = 0.0f64
+        tr.dy = 0.0f64
+        tr.dz = 0.0f64
+        return VelocitySample.zero()
+    }
+    if !tr.initialized {
+        tr.prev_x = x
+        tr.prev_y = y
+        tr.prev_z = z
+        tr.dx = 0.0f64
+        tr.dy = 0.0f64
+        tr.dz = 0.0f64
+        tr.last_change_tick = game_time
+        tr.initialized = true
+        return VelocitySample.zero()
+    }
+    if x != tr.prev_x || y != tr.prev_y || z != tr.prev_z {
+        tr.dx = x - tr.prev_x
+        tr.dy = y - tr.prev_y
+        tr.dz = z - tr.prev_z
+        tr.last_change_tick = game_time
+    } else if game_time - tr.last_change_tick > 1i64 || game_time < tr.last_change_tick {
+        tr.dx = 0.0f64
+        tr.dy = 0.0f64
+        tr.dz = 0.0f64
+    }
+    tr.prev_x = x
+    tr.prev_y = y
+    tr.prev_z = z
+    let mult_i: i32 = clamp_i32(fps, 0i32, 20i32)
+    let mult: f64 = mult_i.to_f64()
+    let horiz: f64 = std.f64.sqrt(tr.dx * tr.dx + tr.dz * tr.dz)
+    let total: f64 = std.f64.sqrt(tr.dx * tr.dx + tr.dy * tr.dy + tr.dz * tr.dz)
+    VelocitySample {
+        vx: tr.dx * mult
+        vy: tr.dy * mult
+        vz: tr.dz * mult
+        abs_speed: total * mult
+        horiz_speed: horiz * mult
+    }
+}
+
+/// Cycles `renderDistance` by `+1` (or `-1` with Shift), clamped to `2..=32` (`F3 + F`).
+@budget(max_heap_allocs: 0)
+pub fn cycle_render_distance(current: i32, shift_down: bool) -> i32 {
+    let delta: i32 = if shift_down { -1i32 } else { 1i32 }
+    clamp_i32(current + delta, MIN_RENDER_DISTANCE, MAX_RENDER_DISTANCE)
+}
+
+/// Cycles `simulationDistance` by `+1` (or `-1` with Shift), clamped to `5..=32` (`F3 + Ctrl + F`).
+@budget(max_heap_allocs: 0)
+pub fn cycle_simulation_distance(current: i32, shift_down: bool) -> i32 {
+    let delta: i32 = if shift_down { -1i32 } else { 1i32 }
+    clamp_i32(current + delta, MIN_SIMULATION_DISTANCE, MAX_SIMULATION_DISTANCE)
+}
+
+/// Action produced by a `F3 + <key>` debug-key combo (matching upstream `KeyboardMixin`).
+@derive(Copy, Eq)
+pub enum DebugKeyAction {
+    /// Not handled by BetterF3; let vanilla `KeyboardHandler.handleDebugKeys` process it.
+    PassThrough
+    /// `F3 + M`: open `ModConfigScreen`.
+    OpenConfig
+    /// `F3 + F` (or `F3 + Shift + F`): cycle render distance.
+    CycleRenderDistance {
+        /// `true` when Shift is held (decrement instead of increment).
+        invert: bool
+    }
+    /// `F3 + Ctrl + F` (or `F3 + Ctrl + Shift + F`): cycle simulation distance.
+    CycleSimulationDistance {
+        /// `true` when Shift is held (decrement instead of increment).
+        invert: bool
+    }
+}
+
+/// Maps a normalized GLFW key code and `marrow.MOD_*` mask from `KeyboardHandler.handleDebugKeys`
+/// to a `DebugKeyAction`. Preserves all vanilla `F3+<key>` shortcuts (`B`, `G`, `H`, `Q`, `1..3`, `F6`, etc.).
+@budget(max_heap_allocs: 0)
+pub fn classify_debug_key(key: u32, mods: u8) -> DebugKeyAction {
+    let shift: bool = (mods & marrow.MOD_SHIFT) != 0u8
+    let ctrl: bool = (mods & marrow.MOD_CTRL) != 0u8
+    if key == marrow.KEY_M {
+        .OpenConfig
+    } else if key == marrow.KEY_F {
+        if ctrl {
+            .CycleSimulationDistance { invert: shift }
+        } else {
+            .CycleRenderDistance { invert: shift }
+        }
+    } else {
+        .PassThrough
+    }
+}
+
+/// Screen-space geometry for one rendered F3 debug line and its translucent background plate.
+@derive(Copy)
+pub struct LinePlate {
+    /// Background plate rectangle in logical GUI pixels.
+    pub bg: marrow.Rect
+    /// Text origin X in logical GUI pixels.
+    pub text_x: f32
+    /// Text origin Y in logical GUI pixels.
+    pub text_y: f32
+}
+
+/// Computes the exact background plate and text origin for line `line_idx` in `side`,
+/// matching upstream `DebugRenderer.drawBackground` / `drawLeftText` / `drawRightText`.
+/// `text_w_unscaled` is the line's width at `scale = 1.0`.
+@budget(max_heap_allocs: 0)
+pub fn compute_line_plate(
+    screen_w: f32,
+    font_scale: f64,
+    line_idx: u64,
+    text_w_unscaled: f32,
+    side: Position,
+    anim_enabled: bool,
+    x_pos: i32,
+) -> LinePlate {
+    let sc_d: f64 = clamp_f64_finite(font_scale, MIN_FONT_SCALE, MAX_FONT_SCALE, 1.0f64)
+    let sc: f32 = sc_d.to_f32()
+    let sw: f32 = if std.f32.is_finite(screen_w) && screen_w > 0.0f32 { screen_w } else { 0.0f32 }
+    let tw: f32 = if std.f32.is_finite(text_w_unscaled) && text_w_unscaled > 0.0f32 {
+        std.f32.floor(text_w_unscaled + 0.5f32)
+    } else {
+        0.0f32
+    }
+    let y_u: f32 = 2.0f32 + DEBUG_LINE_HEIGHT * line_idx.to_f32()
+    let off: f32 = if anim_enabled { x_pos.to_f32() } else { 0.0f32 }
+    let x_u: f32 = if side == Position.Right {
+        let scaled_sw: f32 = std.f32.floor((sw.to_f64() / sc_d).to_f32())
+        scaled_sw - 2.0f32 - tw + off
+    } else {
+        2.0f32 - off
+    }
+    let bg_x: f32 = (x_u - 1.0f32) * sc
+    let bg_y: f32 = (y_u - 1.0f32) * sc
+    let bg_w: f32 = (tw + 2.0f32) * sc
+    let bg_h: f32 = DEBUG_LINE_HEIGHT * sc
+    LinePlate {
+        bg: marrow.rect(bg_x, bg_y, bg_w, bg_h)
+        text_x: x_u * sc
+        text_y: y_u * sc
+    }
+}
+
+/// Exact vanilla `WorldgenRandom.seedSlimeChunk(cx, cz, seed, 0x3ad8025fL).nextInt(10) == 0`
+/// using Java's 48-bit `LegacyRandomSource` LCG and exact 32-bit wrapping intermediate products.
+@overflow(wrap)
+@budget(max_heap_allocs: 0)
+pub fn is_slime_chunk(cx: i32, cz: i32, world_seed: i64) -> bool {
+    let t1: i32 = cx * cx * 4_987_142i32
+    let t2: i32 = cx * 5_947_611i32
+    let t3_sq: i32 = cz * cz
+    let t3: i64 = t3_sq.to_i64() * 4_392_871i64
+    let t4: i32 = cz * 389_711i32
+    let raw_seed: i64 = (world_seed + t1.to_i64() + t2.to_i64() + t3 + t4.to_i64()) ^ 0x3AD8_025Fi64
+    let mask: u64 = 0xFFFF_FFFF_FFFFu64
+    let mult: u64 = 0x0000_0005_DEEC_E66Du64
+    let add: u64 = 0xBu64
+    let seed_u: u64 = i64_bits_u64(raw_seed)
+    let state: u64 = (seed_u ^ mult) & mask
+    let guard: u32 = 0u32
+    while guard < 16u32 {
+        state = (state * mult + add) & mask
+        let bits: i32 = (state >> 17u64).to_i32()
+        let val: i32 = bits % 10i32
+        if bits - val + 9i32 >= 0i32 {
+            return val == 0i32
+        }
+        guard += 1u32
+    }
+    false
+}
+
+@overflow(wrap)
+@budget(max_heap_allocs: 0)
+priv fn i64_bits_u64(v: i64) -> u64 {
+    if v >= 0i64 {
+        v.to_u64()
+    } else {
+        // Two's complement without UB on i64::MIN.
+        let pos: u64 = (-(v + 1i64)).to_u64()
+        ~pos
+    }
+}

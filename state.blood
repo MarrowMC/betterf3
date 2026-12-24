@@ -1,0 +1,98 @@
+namespace betterf3
+
+// Runtime-anchored mod state using SDK v3 `marrow.StateLease` over an 8-byte
+// `std.Box<LiveState>` wrapper so hook stack frames stay well under the
+// 128 KiB Windows JVM render-thread budget.
+
+/// Complete mutable runtime state for BetterF3 (heap-allocated inside `StateAnchor`).
+pub struct LiveState {
+    /// Active configuration loaded from `config/betterf3.bcfg`.
+    pub config: Config
+    /// `true` once `config` has been loaded from `marrow.Save`.
+    pub config_loaded: bool
+    /// Cached host `hud.hidden` (F1) flag.
+    pub hud_hidden: bool
+    /// Cached host `ui.mc_pause_screen` flag.
+    pub pause_screen_open: bool
+    /// Slide-in / slide-out animation state.
+    pub anim: AnimState
+    /// GC-aware JVM heap allocation-rate tracker.
+    pub alloc_rate: AllocRateTracker
+    /// Per-tick root-vehicle velocity tracker.
+    pub velocity: VelocityTracker
+    /// Left-column formatted-line cache.
+    pub cache_left: ColumnCache
+    /// Right-column formatted-line cache.
+    pub cache_right: ColumnCache
+    /// Session-only interactive config GUI state (never persisted).
+    pub gui: GuiState
+}
+
+/// 8-byte `std.hot` anchor holding a heap-boxed `LiveState`.
+pub struct StateAnchor {
+    /// Heap-allocated `LiveState`.
+    pub inner: std.Box<LiveState>
+}
+
+/// Allocates a fresh `LiveState` with upstream default configuration.
+pub fn LiveState.new() -> LiveState {
+    LiveState {
+        config: Config.defaults()
+        config_loaded: false
+        hud_hidden: false
+        pause_screen_open: false
+        anim: AnimState.new()
+        alloc_rate: AllocRateTracker.new()
+        velocity: VelocityTracker.new()
+        cache_left: ColumnCache.new()
+        cache_right: ColumnCache.new()
+        gui: GuiState.new()
+    }
+}
+
+/// Marks both column caches dirty (matching upstream `BaseModule.markAllDirty`).
+@budget(max_heap_allocs: 0)
+pub fn LiveState.mark_all_dirty(mut st: LiveState) {
+    st.cache_left.mark_all_dirty()
+    st.cache_right.mark_all_dirty()
+}
+
+/// Clears all transient per-world and session-only UI state while keeping `config`.
+pub fn LiveState.reset_session(mut st: LiveState) {
+    st.anim.reset()
+    st.alloc_rate.reset()
+    st.velocity.reset()
+    st.cache_left.clear()
+    st.cache_right.clear()
+    st.gui.reset()
+}
+
+/// Creates a new `StateAnchor` boxing a fresh `LiveState`.
+pub fn StateAnchor.new() -> StateAnchor {
+    StateAnchor { inner: std.Box.new<LiveState>(LiveState.new()) }
+}
+
+/// Claims the calling mod's `StateAnchor`, initializing it lazily if missing.
+pub fn claim_state() -> Option<marrow.StateLease<StateAnchor>> needs { marrow.Core } {
+    marrow.state_claim<StateAnchor>(|| StateAnchor.new())
+}
+
+/// Attempts to claim an already-initialized `StateAnchor` without allocating.
+pub fn try_claim_state() -> Option<marrow.StateLease<StateAnchor>> needs { marrow.Core } {
+    match marrow.state_try_claim<StateAnchor>() {
+        .Ready { lease } => .Some(move lease),
+        .Missing => .None,
+        .Busy => .None,
+    }
+}
+
+/// Releases a previously claimed `StateAnchor` lease.
+@budget(max_heap_allocs: 0)
+pub fn release_state(move lease: marrow.StateLease<StateAnchor>) {
+    marrow.state_release<StateAnchor>(move lease)
+}
+
+/// Drops the anchored `StateAnchor` and clears the mod's state slot handle.
+pub fn drop_state() needs { marrow.Core } {
+    marrow.state_drop<StateAnchor>()
+}

@@ -1,0 +1,320 @@
+namespace betterf3
+
+// Marrow lifecycle, client-command, input, and HUD hook entrypoints for BetterF3.
+//
+// Core-first note (see `PARITY.md`):
+// - Wired live on `snap-f2ab81b0`: config load/save/reload (`config/betterf3.bcfg`),
+//   `/betterf3 [config|general|left|right|reload|reset]` client commands, and all
+//   5 interactive native `kit_vanilla` config screens (`ModConfigScreen`,
+//   `GeneralOptionsScreen`, `ModulesScreen`, `EditModulesScreen`, `AddModuleScreen`)
+//   with live RGB/ARGB swatches, 16-color palette picker, reordering, and two-step
+//   `Escape`.
+// - Implemented & unit-tested, intentionally NOT faked or drawn over unsuppressed
+//   vanilla F3 pending Marrow core primitives (`GAP-BF3-01`..`GAP-BF3-08`):
+//   live F3 debug overlay replacement (all 15 modules, slide-in/slide-out animation,
+//   `reducedDebugInfo` redaction, dirty-flag caching, `render_debug_column`),
+//   bossbar/sidebar/3D-crosshair suppression, `auto_start` and `always_show_*`
+//   charts, `F3 + M` / `F3 + F` / `F3 + Ctrl + F` (`KeyboardHandler.handleDebugKeys`),
+//   and Mod Menu config-screen entrypoint.
+
+/// Parsed client-side `/betterf3` command.
+@derive(Copy, Eq)
+pub enum ClientCommand {
+    /// Not a `/betterf3` command (pass through to vanilla/server).
+    Ignore
+    /// Open `ModConfigScreen` (`/betterf3` or `/betterf3 config`).
+    OpenRoot
+    /// Open `GeneralOptionsScreen` (`/betterf3 general`).
+    OpenGeneral
+    /// Open `ModulesScreen` for the left column (`/betterf3 left`).
+    OpenLeft
+    /// Open `ModulesScreen` for the right column (`/betterf3 right`).
+    OpenRight
+    /// Reload `config/betterf3.bcfg` (`/betterf3 reload`).
+    ReloadConfig
+    /// Reset config to upstream defaults and save (`/betterf3 reset`).
+    ResetConfig
+}
+
+/// Parses a client command string (with or without a leading `/`).
+pub fn parse_client_command(raw: str) -> ClientCommand {
+    let t: str = raw.trim()
+    let body: str = if t.starts_with("/") {
+        t[1u64..t.len()].trim()
+    } else {
+        t
+    }
+    if body == "betterf3" || body == "betterf3 config" {
+        .OpenRoot
+    } else if body == "betterf3 general" {
+        .OpenGeneral
+    } else if body == "betterf3 left" {
+        .OpenLeft
+    } else if body == "betterf3 right" {
+        .OpenRight
+    } else if body == "betterf3 reload" {
+        .ReloadConfig
+    } else if body == "betterf3 reset" {
+        .ResetConfig
+    } else {
+        .Ignore
+    }
+}
+
+/// One-time initialization hook (`.Init`).
+pub fn on_init() needs { marrow.Core, marrow.Save } {
+    let .Some(lease) = claim_state() else {
+        return
+    }
+    defer release_state(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    sl[0u64].config = load_config()
+    sl[0u64].config_loaded = true
+    sl[0u64].hud_hidden = read_host_flag("hud.hidden")
+    sl[0u64].pause_screen_open = read_host_flag("ui.mc_pause_screen")
+    sl[0u64].mark_all_dirty()
+    marrow.Core.log(marrow.LogLevel.Info, "BetterF3 initialized (unofficial Marrow port of v20.0.0)")
+}
+
+/// One-time shutdown hook (`.Shutdown`). Clears session-only UI state and drops the state box.
+pub fn on_shutdown() needs { marrow.Core } {
+    if try_claim_state() is .Some(lease) {
+        let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+        sl[0u64].reset_session()
+        release_state(move lease)
+    }
+    drop_state()
+}
+
+/// Live configuration reload hook (`.ConfigReload`).
+pub fn on_config_reload() needs { marrow.Core, marrow.Save } {
+    let .Some(lease) = claim_state() else {
+        return
+    }
+    defer release_state(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    sl[0u64].config = load_config()
+    sl[0u64].config_loaded = true
+    sl[0u64].hud_hidden = read_host_flag("hud.hidden")
+    sl[0u64].pause_screen_open = read_host_flag("ui.mc_pause_screen")
+    sl[0u64].mark_all_dirty()
+}
+
+/// World load hook (`.WorldLoad`). Clears session-only UI and cache state so no ghost screen
+/// or stale tracker value carries across worlds.
+pub fn on_world_load() needs { marrow.Core, marrow.Save } {
+    let .Some(lease) = claim_state() else {
+        return
+    }
+    defer release_state(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    sl[0u64].reset_session()
+    if !sl[0u64].config_loaded {
+        sl[0u64].config = load_config()
+        sl[0u64].config_loaded = true
+    }
+}
+
+/// Fixed-rate client tick hook (`.ClientTick`).
+pub fn on_client_tick() needs { marrow.Core, marrow.Ui, marrow.Save } {
+    let .Some(lease) = claim_state() else {
+        return
+    }
+    defer release_state(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    if !sl[0u64].config_loaded {
+        sl[0u64].config = load_config()
+        sl[0u64].config_loaded = true
+    }
+    sl[0u64].hud_hidden = read_host_flag("hud.hidden")
+    sl[0u64].pause_screen_open = read_host_flag("ui.mc_pause_screen")
+
+    // Complete a deferred `/betterf3` open once ChatScreen closes.
+    if sl[0u64].gui.pending_open {
+        if !marrow.Ui.gui_screen_open() {
+            let page: GuiPage = sl[0u64].gui.pending_page
+            let side: Position = sl[0u64].gui.pending_side
+            sl[0u64].gui.pending_open = false
+            sl[0u64].gui.pending_ticks = 0u8
+            if marrow.Ui.open_local_screen(CONFIG_SCREEN_ID) {
+                let cfg_copy: Config = sl[0u64].config.clone()
+                sl[0u64].gui.enter_open(cfg_copy, page, side)
+            }
+        } else if sl[0u64].gui.pending_ticks > 0u8 {
+            sl[0u64].gui.pending_ticks -= 1u8
+        } else {
+            sl[0u64].gui.pending_open = false
+        }
+    }
+
+    // Reconcile if vanilla/host closed MarrowScreen externally.
+    if sl[0u64].gui.open {
+        let host_open: bool = marrow.Ui.gui_screen_open()
+        let sid: u32 = marrow.Ui.gui_screen_id()
+        if host_open && (sid == CONFIG_SCREEN_ID.to_u32() || sid == 0u32) && !sl[0u64].pause_screen_open {
+            sl[0u64].gui.host_seen_open = true
+        } else if sl[0u64].gui.host_seen_open {
+            sl[0u64].gui.reset()
+        } else if sl[0u64].gui.open_grace_ticks > 0u8 {
+            sl[0u64].gui.open_grace_ticks -= 1u8
+        } else {
+            sl[0u64].gui.reset()
+        }
+    }
+}
+
+/// Client command hook (`.ClientCommand`). Handles `/betterf3` locally without sending it to the server.
+pub fn on_client_command() needs { marrow.Core, marrow.Save } {
+    let cmd: ClientCommand = parse_client_command(marrow.Core.command_text())
+    if cmd == ClientCommand.Ignore {
+        return
+    }
+    marrow.Core.cancel_event()
+    let .Some(lease) = claim_state() else {
+        return
+    }
+    defer release_state(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    if !sl[0u64].config_loaded {
+        sl[0u64].config = load_config()
+        sl[0u64].config_loaded = true
+    }
+    match cmd {
+        .Ignore => {},
+        .OpenRoot => {
+            sl[0u64].gui.pending_open = true
+            sl[0u64].gui.pending_page = .Root
+            sl[0u64].gui.pending_ticks = CONFIG_OPEN_MAX_WAIT_TICKS
+        },
+        .OpenGeneral => {
+            sl[0u64].gui.pending_open = true
+            sl[0u64].gui.pending_page = .General
+            sl[0u64].gui.pending_ticks = CONFIG_OPEN_MAX_WAIT_TICKS
+        },
+        .OpenLeft => {
+            sl[0u64].gui.pending_open = true
+            sl[0u64].gui.pending_page = .Modules
+            sl[0u64].gui.pending_side = .Left
+            sl[0u64].gui.pending_ticks = CONFIG_OPEN_MAX_WAIT_TICKS
+        },
+        .OpenRight => {
+            sl[0u64].gui.pending_open = true
+            sl[0u64].gui.pending_page = .Modules
+            sl[0u64].gui.pending_side = .Right
+            sl[0u64].gui.pending_ticks = CONFIG_OPEN_MAX_WAIT_TICKS
+        },
+        .ReloadConfig => {
+            sl[0u64].config = load_config()
+            sl[0u64].mark_all_dirty()
+            if sl[0u64].gui.open {
+                let page: GuiPage = sl[0u64].gui.page
+                let side: Position = sl[0u64].gui.mod_side
+                let cfg_copy: Config = sl[0u64].config.clone()
+                sl[0u64].gui.enter_open(cfg_copy, page, side)
+                sl[0u64].gui.host_seen_open = true
+            }
+        },
+        .ResetConfig => {
+            let d: Config = Config.defaults()
+            save_config(d)
+            sl[0u64].config = d
+            sl[0u64].mark_all_dirty()
+            if sl[0u64].gui.open {
+                let cfg_copy: Config = sl[0u64].config.clone()
+                sl[0u64].gui.enter_open(cfg_copy, .Root, .Left)
+                sl[0u64].gui.host_seen_open = true
+            }
+        },
+    }
+}
+
+priv fn apply_gui_action(mut st: LiveState, action: GuiAction, from_input: bool) needs { marrow.Core, marrow.Ui, marrow.Save } {
+    match action {
+        .None => {},
+        .SaveConfig => {
+            save_config(st.config)
+            st.mark_all_dirty()
+        },
+        .SaveAndClose => {
+            save_config(st.config)
+            st.mark_all_dirty()
+            st.gui.reset()
+            let _closed: bool = marrow.Ui.close_local_screen()
+        },
+        .Close => {
+            st.gui.reset()
+            let _closed: bool = marrow.Ui.close_local_screen()
+        },
+        .Consumed => {
+            if from_input {
+                marrow.Core.cancel_event()
+            }
+        },
+        .ConsumedAndSave => {
+            save_config(st.config)
+            st.mark_all_dirty()
+            if from_input {
+                marrow.Core.cancel_event()
+            }
+        },
+    }
+}
+
+priv fn step_input_state(mut st: LiveState) needs { marrow.Core, marrow.Input, marrow.Ui, marrow.Save } {
+    if !st.gui.open {
+        return
+    }
+    let esc_pressed: bool = marrow.Input.key_just_pressed(marrow.KEY_ESCAPE)
+    let esc_down: bool = marrow.Input.key_down(marrow.KEY_ESCAPE)
+    if !esc_pressed && !esc_down {
+        st.gui.esc_latched = false
+        return
+    }
+    if esc_pressed && !st.gui.esc_latched {
+        st.gui.esc_latched = true
+        let action: GuiAction = handle_gui_escape(mut st.gui, mut st.config)
+        apply_gui_action(mut st, action, true)
+    }
+}
+
+priv fn step_hud_state(mut st: LiveState) needs { marrow.Core, marrow.Ui, marrow.Input, marrow.Assets, marrow.Save } {
+    if !st.gui.open {
+        return
+    }
+    let esc_pressed: bool = marrow.Input.key_just_pressed(marrow.KEY_ESCAPE)
+    let esc_down: bool = marrow.Input.key_down(marrow.KEY_ESCAPE)
+    if !esc_pressed && !esc_down {
+        st.gui.esc_latched = false
+    } else if esc_pressed && !st.gui.esc_latched {
+        st.gui.esc_latched = true
+        let esc_act: GuiAction = handle_gui_escape(mut st.gui, mut st.config)
+        apply_gui_action(mut st, esc_act, false)
+        if !st.gui.open {
+            return
+        }
+    }
+    let action: GuiAction = render_config_gui(mut st.gui, mut st.config)
+    apply_gui_action(mut st, action, false)
+}
+
+/// Client input hook (`.Input`). Applies two-step `Escape` while the BetterF3 config GUI is open.
+pub fn on_input() needs { marrow.Core, marrow.Input, marrow.Ui, marrow.Save } {
+    let .Some(lease) = try_claim_state() else {
+        return
+    }
+    defer release_state(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    step_input_state(mut sl[0u64])
+}
+
+/// 2D HUD render hook (`.Hud2d`). Renders the interactive BetterF3 config GUI when open.
+/// Note: live F3 overlay replacement is intentionally gated on `GAP-BF3-01`..`GAP-BF3-05`
+/// so BetterF3 never draws over unsuppressed vanilla F3 text or displays fabricated telemetry.
+pub fn on_hud_2d() needs { marrow.Core, marrow.Ui, marrow.Input, marrow.Assets, marrow.Save } {
+    let .Some(lease) = try_claim_state() else {
+        return
+    }
+    defer release_state(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    step_hud_state(mut sl[0u64])
+}

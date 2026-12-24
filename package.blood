@@ -1,0 +1,12 @@
+Package {
+    name: "betterf3"
+    caps: []
+    unloaded: ["marrow.blood"]
+    deps: [
+        Dep { name: "prim", caps: [] },
+        Dep { name: "math", caps: [] },
+        Dep { name: "theme", caps: [] },
+        Dep { name: "marrow", caps: [] },
+        Dep { name: "kit_vanilla", caps: [] }
+    ]
+}

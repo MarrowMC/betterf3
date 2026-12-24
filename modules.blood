@@ -1,0 +1,1376 @@
+namespace betterf3
+
+// All 15 upstream BetterF3 module formatters, strict `reducedDebugInfo`
+// redaction, dirty-flag + 250 ms static-module caching (`BaseModule` /
+// `DebugRenderer`), visibility gating, and `marrow.Ui` column rendering.
+
+/// Optional localization override map (empty uses `en_us_fallback` with zero FFI).
+pub struct LocaleOverrides {
+    /// Active-locale overrides keyed by translation key.
+    pub entries: Map<str, str>
+}
+
+/// Creates an empty `LocaleOverrides` (pure `en_us` fallback).
+pub fn LocaleOverrides.empty() -> LocaleOverrides {
+    LocaleOverrides { entries: Map.new<str, str>() }
+}
+
+/// Looks up `key` in `loc`, falling back to `en_us_fallback(key)`.
+pub fn LocaleOverrides.get(loc: LocaleOverrides, key: str) -> str {
+    match loc.entries.lookup(key) {
+        .Some(v) => v,
+        .None => en_us_fallback(key),
+    }
+}
+
+/// Returns the localized display name for a module kind.
+pub fn module_display_name(kind: ModuleKind) -> str needs { marrow.Assets } {
+    let k: str = kind.lang_key()
+    let s: str = tr(k)
+    if s.len() > 0u64 { s } else { humanize_id(kind.id()) }
+}
+
+/// Returns the localized display label for a module line in `EditModulesScreen`.
+/// Matches upstream: falls back to `humanize_id(line_id)` when `text.betterf3.line.<id>` is empty
+/// (e.g. `player_coords` -> `"Player coords"`, `server_tick` -> `"Server tick"`).
+pub fn line_display_name(line_id: str) -> str needs { marrow.Assets } {
+    if line_id == "entity_tags" {
+        return localize_or("text.betterf3.line.entity_tags", "Entity Tags")
+    }
+    let key: str = "text.betterf3.line.${line_id}"
+    let s: str = tr(key)
+    if s.len() > 0u64 { s } else { humanize_id(line_id) }
+}
+
+/// Returns `true` when the BetterF3 debug HUD should render (matching `DebugRenderer.newText`).
+@budget(max_heap_allocs: 0)
+pub fn should_render_debug_hud(
+    general: GeneralOptions,
+    in_level: bool,
+    hud_hidden: bool,
+    overlay_visible: bool,
+    closing: bool,
+    screen: ActiveScreenKind,
+) -> bool {
+    if general.disable_mod || !in_level {
+        return false
+    }
+    if !overlay_visible && !closing {
+        return false
+    }
+    if hud_hidden && screen == ActiveScreenKind.None {
+        return false
+    }
+    match screen {
+        .None => true,
+        .Chat => true,
+        .Modules => true,
+        .Other => false,
+    }
+}
+
+/// Returns `true` when `s` is a vanilla left-column F3 line stripped by upstream `MiscLeftModule`.
+pub fn is_vanilla_misc_left(s: str) -> bool {
+    if s.len() == 0u64 {
+        return true
+    }
+    if s.starts_with("Minecraft")
+        || s.starts_with("Integrated")
+        || s.starts_with("C:")
+        || s.starts_with("E:")
+        || s.starts_with("P:")
+        || s.starts_with("Client")
+        || s.starts_with("ServerChunkCache:")
+        || s.starts_with("minecraft:overworld")
+        || s.starts_with("XYZ:")
+        || s.starts_with("Block:")
+        || s.starts_with("Chunk:")
+        || s.starts_with("Facing:")
+        || s.starts_with("Waiting")
+        || s.starts_with("SC:")
+        || s.starts_with("Sounds:")
+        || s.starts_with("CH")
+        || s.starts_with("SH")
+        || s.starts_with("Server Light:")
+        || s.starts_with("Biome:")
+        || s.starts_with("Local Difficulty:")
+        || s.starts_with("Chunks[")
+    {
+        return true
+    }
+    if s.contains("tx") && s.contains("rx") {
+        return true
+    }
+    let parts: Vec<str> = s.split(" ")
+    if parts.len() > 1u64 && parts[1u64] == "fps" {
+        return true
+    }
+    false
+}
+
+/// Returns `true` when `s` starts with a vanilla right-column F3 prefix stripped by upstream `MiscRightModule`.
+pub fn is_vanilla_misc_right_prefix(s: str) -> bool {
+    s.starts_with("Java:")
+        || s.starts_with("Mem:")
+        || s.starts_with("Allocated:")
+        || s.starts_with("CPU:")
+        || s.starts_with("Display:")
+        || s.starts_with("Allocation rate:")
+}
+
+priv fn is_targeted_header(s: str) -> bool {
+    let plain: str = parse_legacy_spans(s, COLOR_DEFAULT_TEXT).plain_text()
+    plain.starts_with("Targeted Block")
+        || plain.starts_with("Targeted Fluid")
+        || plain.starts_with("Targeted Entity")
+}
+
+/// Filters `MiscLeftModule` input lines, stripping vanilla lines and enforcing `reduced_debug`.
+pub fn filter_misc_left(entries: [MiscEntryLine], reduced_debug: bool) -> Vec<str> {
+    let out: Vec<str> = Vec.new<str>()
+    let i: u64 = 0u64
+    while i < entries.len() {
+        if !(reduced_debug && !entries[i].allowed_in_reduced) {
+            let s: str = entries[i].text.clone()
+            if !is_vanilla_misc_left(s) {
+                out.push(s)
+            }
+        }
+        i += 1u64
+    }
+    out
+}
+
+/// Filters `MiscRightModule` input lines, prepending `"BetterF3 Version: <ver>"`,
+/// stripping vanilla system and `Targeted *` sections, and enforcing `reduced_debug`.
+pub fn filter_misc_right(entries: [MiscEntryLine], mod_version: str, reduced_debug: bool) -> Vec<str> {
+    let out: Vec<str> = Vec.new<str>()
+    out.push("BetterF3 Version: ${mod_version}")
+    let in_targeted: bool = false
+    let i: u64 = 0u64
+    while i < entries.len() {
+        let s: str = entries[i].text.clone()
+        if s.len() == 0u64 {
+            in_targeted = false
+            i += 1u64
+            continue
+        }
+        if is_targeted_header(s) {
+            in_targeted = true
+            i += 1u64
+            continue
+        }
+        if in_targeted {
+            i += 1u64
+            continue
+        }
+        if reduced_debug && !entries[i].allowed_in_reduced {
+            i += 1u64
+            continue
+        }
+        let after_display: bool = (i >= 1u64 && entries[i - 1u64].text.starts_with("Display:"))
+            || (i >= 2u64 && entries[i - 2u64].text.starts_with("Display:"))
+        if !is_vanilla_misc_right_prefix(s) && !after_display {
+            out.push(s)
+        }
+        i += 1u64
+    }
+    out
+}
+
+/// Formats a single `ModuleConfig` against `snap` using `en_us` defaults.
+pub fn format_module_en(
+    cfg: ModuleConfig,
+    snap: DebugSnapshot,
+    vel: VelocitySample,
+    alloc_rate_bps: i64,
+    reduced_debug: bool,
+) -> Vec<StyledLine> {
+    let loc: LocaleOverrides = LocaleOverrides.empty()
+    format_module(cfg, snap, vel, alloc_rate_bps, reduced_debug, loc)
+}
+
+/// Formats a single `ModuleConfig` against `snap`, strictly enforcing `reduced_debug`
+/// (`reduced_debug || snap.reduced_debug`) and per-line enable toggles.
+pub fn format_module(
+    cfg: ModuleConfig,
+    snap: DebugSnapshot,
+    vel: VelocitySample,
+    alloc_rate_bps: i64,
+    reduced_debug: bool,
+    loc: LocaleOverrides,
+) -> Vec<StyledLine> {
+    let out: Vec<StyledLine> = Vec.new<StyledLine>()
+    if !cfg.enabled {
+        return out
+    }
+    // Fail-closed: if either caller or snapshot indicates reducedDebugInfo, redact.
+    let red: bool = reduced_debug || snap.reduced_debug
+    match cfg.kind {
+        .Minecraft => fmt_minecraft(mut out, cfg, snap, red, loc),
+        .Fps => fmt_fps(mut out, cfg, snap, red, loc),
+        .Graphics => fmt_graphics(mut out, cfg, snap, red, loc),
+        .Server => fmt_server(mut out, cfg, snap, red, loc),
+        .Coords => fmt_coords(mut out, cfg, snap, vel, red, loc),
+        .Chunks => fmt_chunks(mut out, cfg, snap, red, loc),
+        .Location => fmt_location(mut out, cfg, snap, red, loc),
+        .Entity => fmt_entity(mut out, cfg, snap, red, loc),
+        .Sound => fmt_sound(mut out, cfg, snap, red, loc),
+        .Help => fmt_help(mut out, cfg, snap, red, loc),
+        .MiscLeft => fmt_misc_left(mut out, cfg, snap, red),
+        .MiscRight => fmt_misc_right(mut out, cfg, snap, red),
+        .System => fmt_system(mut out, cfg, snap, alloc_rate_bps, red, loc),
+        .Target => fmt_target(mut out, cfg, snap, red, loc),
+        .Empty => fmt_empty(mut out, cfg, red),
+    }
+    out
+}
+
+priv fn push_kv_line(mut out: Vec<StyledLine>, loc: LocaleOverrides, line_id: str, val: str, name_rgb: u32, val_rgb: u32) {
+    if val.len() == 0u64 {
+        return
+    }
+    let label: str = loc.get("text.betterf3.line.${line_id}")
+    let tmpl: str = loc.get("format.betterf3.default_format")
+    let args: Vec<StyledLine> = Vec.with_capacity<StyledLine>(2u64)
+    args.push(StyledLine.single(label, name_rgb))
+    args.push(StyledLine.single(val, val_rgb))
+    out.push(format_styled_template(tmpl, args.view_of(), COLOR_DEFAULT_TEXT))
+}
+
+priv fn push_kv_styled(mut out: Vec<StyledLine>, loc: LocaleOverrides, line_id: str, val: StyledLine, name_rgb: u32) {
+    if val.is_empty() {
+        return
+    }
+    let label: str = loc.get("text.betterf3.line.${line_id}")
+    let tmpl: str = loc.get("format.betterf3.default_format")
+    let args: Vec<StyledLine> = Vec.with_capacity<StyledLine>(2u64)
+    args.push(StyledLine.single(label, name_rgb))
+    args.push(val.clone())
+    out.push(format_styled_template(tmpl, args.view_of(), COLOR_DEFAULT_TEXT))
+}
+
+priv fn push_total_line(
+    mut out: Vec<StyledLine>,
+    loc: LocaleOverrides,
+    line_id: str,
+    cur_label: str,
+    max_label: str,
+    cur_val: str,
+    max_val: str,
+    name_rgb: u32,
+    val_rgb: u32,
+    max_rgb: u32,
+) {
+    let label: str = loc.get("text.betterf3.line.${line_id}")
+    let tmpl: str = loc.get("format.betterf3.total")
+    let args: Vec<StyledLine> = Vec.with_capacity<StyledLine>(5u64)
+    args.push(StyledLine.single(label, name_rgb))
+    args.push(StyledLine.single(cur_label, val_rgb))
+    args.push(StyledLine.single(max_label, max_rgb))
+    args.push(StyledLine.single(cur_val, val_rgb))
+    args.push(StyledLine.single(max_val, max_rgb))
+    out.push(format_styled_template(tmpl, args.view_of(), name_rgb))
+}
+
+priv fn push_coords_line(
+    mut out: Vec<StyledLine>,
+    loc: LocaleOverrides,
+    label: StyledLine,
+    sx: str,
+    sy: str,
+    sz: str,
+    name_rgb: u32,
+    cx: u32,
+    cy: u32,
+    cz: u32,
+) {
+    let tmpl: str = loc.get("format.betterf3.coords")
+    let args: Vec<StyledLine> = Vec.with_capacity<StyledLine>(4u64)
+    args.push(label.clone())
+    args.push(StyledLine.single(sx, cx))
+    args.push(StyledLine.single(sy, cy))
+    args.push(StyledLine.single(sz, cz))
+    out.push(format_styled_template(tmpl, args.view_of(), name_rgb))
+}
+
+priv fn fmt_minecraft(mut out: Vec<StyledLine>, cfg: ModuleConfig, snap: DebugSnapshot, red: bool, loc: LocaleOverrides) {
+    if !cfg.line_visible(0u32, red) || snap.mc_version_name.len() == 0u64 {
+        return
+    }
+    let val: str = "${snap.mc_version_name} (${snap.launched_version}/${snap.client_brand})"
+    let label: str = loc.get("text.betterf3.line.minecraft")
+    let tmpl: str = loc.get("format.betterf3.default_no_colon")
+    let args: Vec<StyledLine> = Vec.with_capacity<StyledLine>(2u64)
+    args.push(StyledLine.single(label, cfg.name_color))
+    args.push(StyledLine.single(val, cfg.value_color))
+    out.push(format_styled_template(tmpl, args.view_of(), COLOR_DEFAULT_TEXT))
+}
+
+priv fn fmt_fps(mut out: Vec<StyledLine>, cfg: ModuleConfig, snap: DebugSnapshot, red: bool, loc: LocaleOverrides) {
+    if !cfg.line_visible(0u32, red) || !snap.has_fps {
+        return
+    }
+    let fps_s: str = "${snap.fps}"
+    let limit_s: str = if snap.framerate_limit == UNLIMITED_FRAMERATE_CUTOFF {
+        loc.get("text.betterf3.line.fps.unlimited")
+    } else {
+        "${snap.framerate_limit}"
+    }
+    let vsync_s: str = if snap.vsync { loc.get("text.betterf3.line.fps.vsync") } else { "" }
+    let targs: Vec<str> = Vec.with_capacity<str>(3u64)
+    targs.push(fps_s)
+    targs.push(limit_s)
+    targs.push(vsync_s)
+    let fps_text: str = format_template(loc.get("format.betterf3.fps"), targs.view_of()).trim()
+    let rgb: u32 = match fps_tier(snap.fps) {
+        .High => cfg.color_a,
+        .Medium => cfg.color_b,
+        .Low => cfg.color_c,
+    }
+    out.push(StyledLine.single(fps_text, rgb))
+}
+
+priv fn fmt_graphics(mut out: Vec<StyledLine>, cfg: ModuleConfig, snap: DebugSnapshot, red: bool, loc: LocaleOverrides) {
+    if !snap.has_graphics {
+        return
+    }
+    if cfg.line_visible(0u32, red) {
+        push_kv_line(mut out, loc, "render_distance", "${snap.render_distance}", cfg.name_color, cfg.value_color)
+    }
+    if cfg.line_visible(1u32, red) && snap.graphics_preset.len() > 0u64 {
+        push_kv_line(mut out, loc, "graphics", capitalize_ascii(snap.graphics_preset), cfg.name_color, cfg.value_color)
+    }
+    if cfg.line_visible(2u32, red) {
+        let ck: str = match snap.clouds {
+            .Off => "text.betterf3.line.off",
+            .Fast => "text.betterf3.line.fast",
+            .Fancy => "text.betterf3.line.fancy",
+        }
+        push_kv_line(mut out, loc, "clouds", loc.get(ck), cfg.name_color, cfg.value_color)
+    }
+    if cfg.line_visible(3u32, red) {
+        push_kv_line(mut out, loc, "biome_blend_radius", "${snap.biome_blend_radius}", cfg.name_color, cfg.value_color)
+    }
+    if cfg.line_visible(4u32, red) && snap.post_effects.len() > 0u64 {
+        let joined: std.bytes.Bytes = std.bytes.Bytes.new()
+        let i: u64 = 0u64
+        while i < snap.post_effects.len() {
+            if i > 0u64 { joined.push_str(", ") }
+            joined.push_str(snap.post_effects[i])
+            i += 1u64
+        }
+        push_kv_line(mut out, loc, "shader", bytes_to_str_lossless(joined), cfg.name_color, cfg.value_color)
+    }
+}
+
+priv fn fmt_server(mut out: Vec<StyledLine>, cfg: ModuleConfig, snap: DebugSnapshot, red: bool, loc: LocaleOverrides) {
+    if cfg.line_visible(0u32, red) {
+        if snap.has_integrated_server {
+            let srv: str = loc.get("text.betterf3.line.integrated_server")
+            let ms: i64 = round_f64_to_i64(snap.smoothed_tick_ms)
+            let tmpl: str = loc.get("format.betterf3.server_tick")
+            let args: Vec<StyledLine> = Vec.with_capacity<StyledLine>(2u64)
+            args.push(StyledLine.single(srv, cfg.name_color))
+            args.push(StyledLine.single("${ms}", cfg.name_color))
+            out.push(format_styled_template(tmpl, args.view_of(), cfg.name_color))
+        } else if snap.server_brand.len() > 0u64 {
+            out.push(StyledLine.single(snap.server_brand, cfg.name_color))
+        }
+    }
+    if snap.has_connection {
+        if cfg.line_visible(1u32, red) {
+            let tx: i64 = round_f64_to_i64(snap.avg_packets_sent)
+            push_kv_line(mut out, loc, "packets_sent", "${tx}", cfg.name_color, cfg.value_color)
+        }
+        if cfg.line_visible(2u32, red) {
+            let rx: i64 = round_f64_to_i64(snap.avg_packets_received)
+            push_kv_line(mut out, loc, "packets_received", "${rx}", cfg.name_color, cfg.value_color)
+        }
+    }
+    if snap.in_level && cfg.line_visible(3u32, red) {
+        let sk: str = match snap.tick_status {
+            .Normal => "text.betterf3.line.tick_manager_status.normal",
+            .Frozen => "text.betterf3.line.tick_manager_status.frozen",
+            .Stepping => "text.betterf3.line.tick_manager_status.stepping",
+            .Sprinting => "text.betterf3.line.tick_manager_status.sprinting",
+        }
+        push_kv_line(mut out, loc, "tick_manager_status", loc.get(sk), cfg.name_color, cfg.value_color)
+    }
+}
+
+priv fn fmt_coords(
+    mut out: Vec<StyledLine>,
+    cfg: ModuleConfig,
+    snap: DebugSnapshot,
+    vel: VelocitySample,
+    red: bool,
+    loc: LocaleOverrides,
+) {
+    if !snap.has_camera {
+        return
+    }
+    let bx: i32 = floor_to_i32(snap.cam_x)
+    let by: i32 = floor_to_i32(snap.cam_y)
+    let bz: i32 = floor_to_i32(snap.cam_z)
+    if cfg.line_visible(0u32, red) {
+        let xyz: StyledLine = StyledLine.empty()
+        xyz.push("X", cfg.color_a)
+        xyz.push("Y", cfg.color_b)
+        xyz.push("Z", cfg.color_c)
+        push_coords_line(
+            mut out, loc, xyz,
+            format_f64_fixed(snap.cam_x, 3u32),
+            format_f64_fixed(snap.cam_y, 5u32),
+            format_f64_fixed(snap.cam_z, 3u32),
+            cfg.name_color, cfg.color_a, cfg.color_b, cfg.color_c,
+        )
+    }
+    if cfg.line_visible(1u32, red) {
+        let lbl: StyledLine = StyledLine.single(loc.get("text.betterf3.line.block_coords"), cfg.name_color)
+        push_coords_line(mut out, loc, lbl, "${bx}", "${by}", "${bz}", cfg.name_color, cfg.color_a, cfg.color_b, cfg.color_c)
+    }
+    if cfg.line_visible(2u32, red) {
+        let rx: i32 = bx & 15i32
+        let ry: i32 = by & 15i32
+        let rz: i32 = bz & 15i32
+        let lbl: StyledLine = StyledLine.single(loc.get("text.betterf3.line.chunk_relative_coords"), cfg.name_color)
+        push_coords_line(mut out, loc, lbl, "${rx}", "${ry}", "${rz}", cfg.name_color, cfg.color_a, cfg.color_b, cfg.color_c)
+    }
+    if cfg.line_visible(3u32, red) {
+        let cx: i32 = block_to_chunk(bx)
+        let cy: i32 = block_to_chunk(by)
+        let cz: i32 = block_to_chunk(bz)
+        let lbl: StyledLine = StyledLine.single(loc.get("text.betterf3.line.chunk_coords"), cfg.name_color)
+        push_coords_line(mut out, loc, lbl, "${cx}", "${cy}", "${cz}", cfg.name_color, cfg.color_a, cfg.color_b, cfg.color_c)
+    }
+    if cfg.line_visible(4u32, red) {
+        let lbl: StyledLine = StyledLine.single(loc.get("text.betterf3.line.velocity"), cfg.name_color)
+        push_coords_line(
+            mut out, loc, lbl,
+            format_f64_fixed(vel.vx, 3u32),
+            format_f64_fixed(vel.vy, 3u32),
+            format_f64_fixed(vel.vz, 3u32),
+            cfg.name_color, cfg.color_a, cfg.color_b, cfg.color_c,
+        )
+    }
+    if cfg.line_visible(5u32, red) {
+        push_kv_line(mut out, loc, "absolute_velocity", format_f64_fixed(vel.abs_speed, 3u32), cfg.name_color, MC_RED)
+    }
+    if cfg.line_visible(6u32, red) {
+        push_kv_line(mut out, loc, "horizontal_velocity", format_f64_fixed(vel.horiz_speed, 3u32), cfg.name_color, MC_RED)
+    }
+}
+
+priv fn fmt_chunks(mut out: Vec<StyledLine>, cfg: ModuleConfig, snap: DebugSnapshot, red: bool, loc: LocaleOverrides) {
+    if !snap.in_level || !snap.has_chunks {
+        return
+    }
+    if cfg.line_visible(0u32, red) {
+        push_total_line(
+            mut out, loc, "chunk_sections",
+            loc.get("text.betterf3.line.rendered"),
+            loc.get("text.betterf3.line.total"),
+            "${snap.rendered_sections}",
+            "${snap.total_sections}",
+            cfg.name_color, cfg.value_color, cfg.color_c,
+        )
+    }
+    if cfg.line_visible(1u32, red) {
+        let txt: str = if snap.smart_cull { loc.get("text.betterf3.line.enabled") } else { loc.get("text.betterf3.line.disabled") }
+        let col: u32 = if snap.smart_cull { cfg.color_a } else { cfg.color_b }
+        push_kv_line(mut out, loc, "chunk_culling", txt, cfg.name_color, col)
+    }
+    if snap.has_section_dispatcher {
+        if cfg.line_visible(2u32, red) {
+            push_kv_line(mut out, loc, "pending_chunks", "${snap.pending_chunks}", cfg.name_color, cfg.value_color)
+        }
+        if cfg.line_visible(3u32, red) {
+            push_kv_line(mut out, loc, "pending_uploads", "${snap.pending_uploads}", cfg.name_color, cfg.value_color)
+        }
+        if cfg.line_visible(4u32, red) {
+            push_kv_line(mut out, loc, "available_buffers", "${snap.available_buffers}", cfg.name_color, cfg.value_color)
+        }
+    }
+    if cfg.line_visible(5u32, red) {
+        push_kv_line(mut out, loc, "client_chunk_cache", "${snap.client_chunk_cache_cap}", cfg.name_color, cfg.value_color)
+    }
+    if cfg.line_visible(6u32, red) {
+        push_kv_line(mut out, loc, "loaded_chunks", "${snap.loaded_chunks_client}", cfg.name_color, cfg.value_color)
+    }
+    if cfg.line_visible(7u32, red) {
+        if snap.loaded_chunks_server is .Some(n) {
+            push_kv_line(mut out, loc, "loaded_chunks_server", "${n}", cfg.name_color, cfg.value_color)
+        }
+    }
+    if cfg.line_visible(8u32, red) {
+        push_kv_line(mut out, loc, "forceloaded_chunks", "${snap.forceloaded_chunks}", cfg.name_color, cfg.value_color)
+    }
+    if cfg.line_visible(9u32, red) {
+        if snap.spawn_chunks is .Some(n) {
+            push_kv_line(mut out, loc, "spawn_chunks", "${n}", cfg.name_color, cfg.value_color)
+        }
+    }
+    if cfg.line_visible(10u32, red) && snap.has_camera {
+        let cx: i32 = block_to_chunk(floor_to_i32(snap.cam_x))
+        let cz: i32 = block_to_chunk(floor_to_i32(snap.cam_z))
+        let rx: i32 = chunk_to_region(cx)
+        let rz: i32 = chunk_to_region(cz)
+        let lx: i32 = cx & 31i32
+        let lz: i32 = cz & 31i32
+        push_kv_line(mut out, loc, "chunk_file", "r.${rx}.${rz}.mca (${lx}, ${lz})", cfg.name_color, cfg.value_color)
+    }
+}
+
+priv fn format_heightmaps(entries: [HeightmapEntry]) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < entries.len() {
+        if entries[i].y > -1i32 && entries[i].label.len() > 0u64 {
+            if out.len() > 0u64 {
+                out.push_str("  ")
+            }
+            out.push_str(entries[i].label)
+            out.push_str(": ")
+            out.push_i64(entries[i].y.to_i64())
+        }
+        i += 1u64
+    }
+    bytes_to_str_lossless(out)
+}
+
+priv fn fmt_location(mut out: Vec<StyledLine>, cfg: ModuleConfig, snap: DebugSnapshot, red: bool, loc: LocaleOverrides) {
+    // Defense in depth: zero LocationModule lines are permitted under reducedDebugInfo.
+    if red || !snap.in_level || !snap.has_camera {
+        return
+    }
+    if cfg.line_visible(0u32, red) && snap.dimension_id.len() > 0u64 {
+        push_kv_line(mut out, loc, "dimension", snap.dimension_id, cfg.name_color, cfg.value_color)
+    }
+    if cfg.line_visible(1u32, red) {
+        let f: Facing = facing_from_yaw(snap.cam_yaw)
+        let (nk, dk): (str, str) = match f {
+            .North => ("text.betterf3.line.north", "text.betterf3.line.negative_z"),
+            .South => ("text.betterf3.line.south", "text.betterf3.line.positive_z"),
+            .West => ("text.betterf3.line.west", "text.betterf3.line.negative_x"),
+            .East => ("text.betterf3.line.east", "text.betterf3.line.positive_x"),
+        }
+        let fn_s: str = loc.get(nk)
+        let fd_s: str = loc.get(dk)
+        push_kv_line(mut out, loc, "facing", "${fn_s} (${fd_s})", cfg.name_color, cfg.value_color)
+    }
+    if cfg.line_visible(2u32, red) {
+        let yaw_s: str = format_f64_fixed(wrap_degrees(snap.cam_yaw), 1u32)
+        let pitch_s: str = format_f64_fixed(wrap_degrees(snap.cam_pitch), 1u32)
+        let args: Vec<str> = Vec.with_capacity<str>(2u64)
+        args.push(yaw_s)
+        args.push(pitch_s)
+        let rot: str = format_template(loc.get("format.betterf3.rotation"), args.view_of())
+        push_kv_line(mut out, loc, "rotation", rot, cfg.name_color, cfg.value_color)
+    }
+    if !snap.client_chunk_loaded {
+        if cfg.line_visible(3u32, red) {
+            push_kv_line(mut out, loc, "light", loc.get("text.betterf3.line.waiting_chunk"), cfg.name_color, cfg.value_color)
+        }
+    } else {
+        if cfg.line_visible(3u32, red) && snap.has_client_light {
+            let args: Vec<str> = Vec.with_capacity<str>(3u64)
+            args.push("${snap.light_total}")
+            args.push("${snap.light_sky}")
+            args.push("${snap.light_block}")
+            let ls: str = format_template(loc.get("format.betterf3.chunklight"), args.view_of())
+            push_kv_line(mut out, loc, "light", ls, cfg.name_color, cfg.value_color)
+        }
+        if cfg.line_visible(4u32, red) && snap.has_server_light {
+            let args: Vec<str> = Vec.with_capacity<str>(2u64)
+            args.push("${snap.server_light_sky}")
+            args.push("${snap.server_light_block}")
+            let ls: str = format_template(loc.get("format.betterf3.chunklight_server"), args.view_of())
+            push_kv_line(mut out, loc, "light_server", ls, cfg.name_color, cfg.value_color)
+        }
+        if cfg.line_visible(5u32, red) {
+            let hb: str = format_heightmaps(snap.heightmaps_client.view_of())
+            push_kv_line(mut out, loc, "highest_block", hb, cfg.name_color, cfg.value_color)
+        }
+        if cfg.line_visible(6u32, red) {
+            let hbs: str = format_heightmaps(snap.heightmaps_server.view_of())
+            push_kv_line(mut out, loc, "highest_block_server", hbs, cfg.name_color, cfg.value_color)
+        }
+    }
+    if cfg.line_visible(7u32, red) && snap.biome_id.len() > 0u64 {
+        push_kv_line(mut out, loc, "biome", snap.biome_id, cfg.name_color, cfg.value_color)
+    }
+    if snap.client_chunk_loaded && cfg.line_visible(8u32, red) && snap.has_local_difficulty {
+        let eff: str = format_f64_fixed(snap.local_difficulty, 2u32)
+        let cl: str = format_f64_fixed(snap.clamped_difficulty, 2u32)
+        let cl_lbl: str = loc.get("text.betterf3.line.clamped")
+        push_kv_line(mut out, loc, "local_difficulty", "${eff}  ${cl_lbl}: ${cl}", cfg.name_color, cfg.value_color)
+    }
+    if snap.has_clock_time {
+        let t: i64 = if snap.overworld_clock_time < 0i64 { 0i64 } else { snap.overworld_clock_time }
+        if cfg.line_visible(9u32, red) {
+            let dt: i64 = t % 24_000i64
+            push_kv_line(mut out, loc, "day_ticks", "${dt}", cfg.name_color, cfg.value_color)
+        }
+        if cfg.line_visible(10u32, red) {
+            let dp: i64 = t / 24_000i64
+            push_kv_line(mut out, loc, "days_played", "${dp}", cfg.name_color, cfg.value_color)
+        }
+    }
+    if snap.client_chunk_loaded && cfg.line_visible(11u32, red) {
+        let sk: str = match snap.slime_chunk {
+            .Yes => "text.betterf3.line.slime_chunk.true",
+            .No => "text.betterf3.line.slime_chunk.false",
+            .Unknown => "text.betterf3.line.slime_chunk.unknown",
+        }
+        push_kv_line(mut out, loc, "slime_chunk", loc.get(sk), cfg.name_color, cfg.value_color)
+    }
+}
+
+priv fn fmt_entity(mut out: Vec<StyledLine>, cfg: ModuleConfig, snap: DebugSnapshot, red: bool, loc: LocaleOverrides) {
+    if !snap.in_level || !snap.has_entities {
+        return
+    }
+    if cfg.line_visible(0u32, red) && snap.particles_str.len() > 0u64 {
+        push_kv_line(mut out, loc, "particles", snap.particles_str, cfg.name_color, cfg.value_color)
+    }
+    if cfg.line_visible(1u32, red) {
+        push_total_line(
+            mut out, loc, "entities",
+            loc.get("text.betterf3.line.rendered"),
+            loc.get("text.betterf3.line.total"),
+            "${snap.rendered_entities}",
+            "${snap.total_entities}",
+            cfg.name_color, cfg.value_color, cfg.color_a,
+        )
+    }
+    if !red && snap.has_mob_counts {
+        let i: u32 = 0u32
+        while i < 8u32 {
+            let li: u32 = i + 2u32
+            if cfg.line_visible(li, red) {
+                let lid: str = ModuleKind.Entity.line_id(li)
+                let cnt: i32 = snap.mob_counts[i.to_u64()]
+                push_kv_line(mut out, loc, lid, "${cnt}", cfg.name_color, cfg.value_color)
+            }
+            i += 1u32
+        }
+    }
+}
+
+priv fn fmt_sound(mut out: Vec<StyledLine>, cfg: ModuleConfig, snap: DebugSnapshot, red: bool, loc: LocaleOverrides) {
+    if red {
+        return
+    }
+    if snap.has_sounds {
+        let playing: str = loc.get("text.betterf3.line.playing")
+        let maximum: str = loc.get("text.betterf3.line.maximum")
+        if cfg.line_visible(0u32, red) {
+            push_total_line(
+                mut out, loc, "sounds", playing, maximum,
+                "${snap.sounds_playing}", "${snap.sounds_max}",
+                cfg.name_color, cfg.value_color, cfg.color_a,
+            )
+        }
+        if cfg.line_visible(1u32, red) {
+            push_total_line(
+                mut out, loc, "ambient_sounds", playing, maximum,
+                "${snap.ambient_playing}", "${snap.ambient_max}",
+                cfg.name_color, cfg.value_color, cfg.color_a,
+            )
+        }
+    }
+    if cfg.line_visible(2u32, red) {
+        if snap.mood is .Some(m) {
+            let pct: i64 = round_f64_to_i64(clamp_f64_finite(m, 0.0f64, 1.0f64, 0.0f64) * 100.0f64)
+            push_kv_line(mut out, loc, "mood", "${pct}%", cfg.name_color, cfg.value_color)
+        }
+    }
+}
+
+priv fn fmt_help(mut out: Vec<StyledLine>, cfg: ModuleConfig, snap: DebugSnapshot, red: bool, loc: LocaleOverrides) {
+    if snap.has_help_state {
+        let vis: str = loc.get("text.betterf3.line.visible")
+        let hid: str = loc.get("text.betterf3.line.hidden")
+        if cfg.line_visible(0u32, red) {
+            let on: bool = snap.show_profiler_chart
+            push_kv_line(mut out, loc, "pie_graph_new", if on { vis.clone() } else { hid.clone() }, cfg.name_color, if on { cfg.color_a } else { cfg.color_b })
+        }
+        if cfg.line_visible(1u32, red) {
+            let on: bool = snap.show_fps_charts
+            push_kv_line(mut out, loc, "fps_tps_new", if on { vis.clone() } else { hid.clone() }, cfg.name_color, if on { cfg.color_a } else { cfg.color_b })
+        }
+        if cfg.line_visible(2u32, red) {
+            let on: bool = snap.show_network_charts
+            push_kv_line(mut out, loc, "ping", if on { vis } else { hid }, cfg.name_color, if on { cfg.color_a } else { cfg.color_b })
+        }
+    }
+    if cfg.line_visible(3u32, red) {
+        push_kv_line(mut out, loc, "help", loc.get("text.betterf3.line.help_press"), cfg.name_color, cfg.value_color)
+    }
+}
+
+priv fn fmt_misc_left(mut out: Vec<StyledLine>, cfg: ModuleConfig, snap: DebugSnapshot, red: bool) {
+    if !cfg.line_visible(0u32, red) {
+        return
+    }
+    let filtered: Vec<str> = filter_misc_left(snap.misc_left.view_of(), red)
+    let i: u64 = 0u64
+    while i < filtered.len() {
+        out.push(formatted_from_string(filtered[i], cfg.name_color, cfg.value_color))
+        i += 1u64
+    }
+}
+
+priv fn fmt_misc_right(mut out: Vec<StyledLine>, cfg: ModuleConfig, snap: DebugSnapshot, red: bool) {
+    if !cfg.line_visible(0u32, red) {
+        return
+    }
+    let filtered: Vec<str> = filter_misc_right(snap.misc_right.view_of(), MOD_VERSION, red)
+    let i: u64 = 0u64
+    while i < filtered.len() {
+        out.push(formatted_from_string(filtered[i], cfg.name_color, cfg.value_color))
+        i += 1u64
+    }
+}
+
+priv fn fmt_system(
+    mut out: Vec<StyledLine>,
+    cfg: ModuleConfig,
+    snap: DebugSnapshot,
+    alloc_rate_bps: i64,
+    red: bool,
+    loc: LocaleOverrides,
+) {
+    if cfg.line_visible(0u32, red) {
+        if snap.local_clock is .Some(clk) {
+            let ts: str = match format_local_time(clk, cfg.time_format) {
+                .Ok(s) => s,
+                .Err(_) => match format_local_time(clk, DEFAULT_TIME_FORMAT) {
+                    .Ok(s2) => s2,
+                    .Err(_) => "",
+                },
+            }
+            push_kv_line(mut out, loc, "time", ts, cfg.name_color, cfg.value_color)
+        }
+    }
+    if cfg.line_visible(1u32, red) && snap.java_version.len() > 0u64 {
+        push_kv_line(mut out, loc, "java_version", snap.java_version, cfg.name_color, cfg.value_color)
+    }
+    if snap.has_memory && snap.mem_max_bytes > 0u64 {
+        let mib: u64 = 1024u64 * 1024u64
+        let used: u64 = if snap.mem_total_bytes >= snap.mem_free_bytes {
+            snap.mem_total_bytes - snap.mem_free_bytes
+        } else {
+            0u64
+        }
+        let max_b: u64 = snap.mem_max_bytes
+        let u_pct: i64 = round_f64_to_i64(std.f64.floor((used.to_f64() * 100.0f64) / max_b.to_f64()))
+        let a_pct: i64 = round_f64_to_i64(std.f64.floor((snap.mem_total_bytes.to_f64() * 100.0f64) / max_b.to_f64()))
+        if cfg.line_visible(2u32, red) {
+            let ps: str = format_space_signed_i64(u_pct)
+            let us: str = format_padded_u64(used / mib, 3u64, '0')
+            let ms: str = format_padded_u64(max_b / mib, 3u64, '0')
+            let txt: str = "${ps}% ${us}/${ms} MB"
+            let col: u32 = if cfg.memory_color_toggle {
+                percent_color_rgb(clamp_i32(u_pct.to_i32(), 0i32, 1000i32))
+            } else {
+                cfg.value_color
+            }
+            push_kv_line(mut out, loc, "memory_usage", txt, cfg.name_color, col)
+        }
+        if cfg.line_visible(3u32, red) {
+            let rate_mb: i64 = alloc_rate_bps / 1_048_576i64
+            let rs: str = format_space_signed_i64(rate_mb)
+            push_kv_line(mut out, loc, "allocation_rate", "${rs} MB/s", cfg.name_color, cfg.value_color)
+        }
+        if cfg.line_visible(4u32, red) {
+            let ps: str = format_space_signed_i64(a_pct)
+            let ts: str = format_padded_u64(snap.mem_total_bytes / mib, 3u64, '0')
+            push_kv_line(mut out, loc, "allocated_memory", "${ps}% ${ts}MB", cfg.name_color, cfg.value_color)
+        }
+    }
+    if cfg.line_visible(5u32, red) && snap.cpu_info.len() > 0u64 {
+        push_kv_line(mut out, loc, "cpu", snap.cpu_info, cfg.name_color, cfg.value_color)
+    }
+    if cfg.line_visible(6u32, red) && snap.has_display {
+        let disp: str = "${snap.window_w} x ${snap.window_h} (${snap.gpu_vendor})"
+        push_kv_line(mut out, loc, "display", disp, cfg.name_color, cfg.value_color)
+    }
+    if cfg.line_visible(7u32, red) && snap.gpu_name.len() > 0u64 {
+        push_kv_line(mut out, loc, "gpu", snap.gpu_name, cfg.name_color, cfg.value_color)
+    }
+    if cfg.line_visible(8u32, red) && snap.has_gpu_util {
+        let pct: f64 = snap.gpu_utilization_pct
+        if std.f64.is_finite(pct) && pct > 0.0f64 {
+            if pct > 100.0f64 {
+                push_kv_line(mut out, loc, "gpu_utilization", "100%", cfg.name_color, MC_RED)
+            } else {
+                let r: i64 = round_f64_to_i64(pct)
+                push_kv_line(mut out, loc, "gpu_utilization", "${r}%", cfg.name_color, cfg.value_color)
+            }
+        } else {
+            push_kv_line(mut out, loc, "gpu_utilization", "N/A", cfg.name_color, cfg.value_color)
+        }
+    }
+    if cfg.line_visible(9u32, red) && snap.graphics_api.len() > 0u64 {
+        push_kv_line(mut out, loc, "graphics_api", snap.graphics_api, cfg.name_color, cfg.value_color)
+    }
+    if cfg.line_visible(10u32, red) && snap.gpu_driver.len() > 0u64 {
+        push_kv_line(mut out, loc, "gpu_driver", snap.gpu_driver, cfg.name_color, cfg.value_color)
+    }
+}
+
+priv fn push_prop_lines(mut out: Vec<StyledLine>, props: [PropEntry], name_rgb: u32, value_rgb: u32) {
+    let i: u64 = 0u64
+    while i < props.len() {
+        let line: StyledLine = StyledLine.empty()
+        line.push(props[i].key, name_rgb)
+        line.push(": ", name_rgb)
+        let vcol: u32 = if props[i].bool_kind == 1u8 {
+            MC_GREEN
+        } else if props[i].bool_kind == 2u8 {
+            MC_RED
+        } else {
+            value_rgb
+        }
+        line.push(props[i].value, vcol)
+        out.push(line)
+        i += 1u64
+    }
+}
+
+priv fn push_tag_lines(mut out: Vec<StyledLine>, tags: [str], name_rgb: u32, value_rgb: u32) {
+    let i: u64 = 0u64
+    while i < tags.len() {
+        let raw: str = if tags[i].starts_with("#") { tags[i].clone() } else { "#${tags[i]}" }
+        out.push(formatted_from_string(raw, name_rgb, value_rgb))
+        i += 1u64
+    }
+}
+
+priv fn fmt_target(mut out: Vec<StyledLine>, cfg: ModuleConfig, snap: DebugSnapshot, red: bool, loc: LocaleOverrides) {
+    // Defense in depth: NEVER leak targeted block, fluid, or entity under reducedDebugInfo.
+    if red || !snap.in_level {
+        return
+    }
+    let has_b: bool = snap.target_block.is_some()
+    let has_f: bool = snap.target_fluid.is_some()
+    let has_e: bool = snap.target_entity.is_some()
+
+    let before_b: u64 = out.len()
+    if snap.target_block is .Some(b) {
+        if cfg.line_visible(0u32, red) {
+            push_kv_line(mut out, loc, "targeted_block", "${b.x}, ${b.y}, ${b.z}", cfg.name_color, cfg.value_color)
+        }
+        if cfg.line_visible(1u32, red) {
+            push_kv_line(mut out, loc, "id_block", b.id, cfg.name_color, cfg.value_color)
+        }
+        if cfg.line_visible(2u32, red) {
+            push_prop_lines(mut out, b.props.view_of(), cfg.name_color, cfg.value_color)
+        }
+        if cfg.line_visible(3u32, red) {
+            push_tag_lines(mut out, b.tags.view_of(), cfg.name_color, cfg.value_color)
+        }
+    }
+    let emitted_b: bool = has_b && out.len() > before_b
+    if emitted_b && (has_f || has_e) && cfg.line_visible(4u32, red) {
+        out.push(StyledLine.empty())
+    }
+
+    let before_f: u64 = out.len()
+    if snap.target_fluid is .Some(f) {
+        if cfg.line_visible(5u32, red) {
+            push_kv_line(mut out, loc, "targeted_fluid", "${f.x}, ${f.y}, ${f.z}", cfg.name_color, cfg.value_color)
+        }
+        if cfg.line_visible(6u32, red) {
+            push_kv_line(mut out, loc, "id_fluid", f.id, cfg.name_color, cfg.value_color)
+        }
+        if cfg.line_visible(7u32, red) {
+            push_prop_lines(mut out, f.props.view_of(), cfg.name_color, cfg.value_color)
+        }
+        if cfg.line_visible(8u32, red) {
+            push_tag_lines(mut out, f.tags.view_of(), cfg.name_color, cfg.value_color)
+        }
+    }
+    let emitted_f: bool = has_f && out.len() > before_f
+    if emitted_f && has_e && cfg.line_visible(9u32, red) {
+        out.push(StyledLine.empty())
+    }
+
+    if snap.target_entity is .Some(e) {
+        if cfg.line_visible(10u32, red) {
+            push_kv_line(mut out, loc, "targeted_entity", e.id, cfg.name_color, cfg.value_color)
+        }
+        if cfg.line_visible(11u32, red) {
+            push_tag_lines(mut out, e.tags.view_of(), cfg.name_color, cfg.value_color)
+        }
+    }
+}
+
+priv fn fmt_empty(mut out: Vec<StyledLine>, cfg: ModuleConfig, red: bool) {
+    if !cfg.line_visible(0u32, red) {
+        return
+    }
+    let count: u32 = clamp_u32(cfg.empty_lines, MIN_EMPTY_LINES, MAX_EMPTY_LINES)
+    let i: u32 = 0u32
+    while i < count {
+        out.push(StyledLine.empty())
+        i += 1u32
+    }
+}
+
+// --- Dirty-flag & 250 ms static-module cache (BaseModule + DebugRenderer) ---
+
+/// Computes a deterministic 64-bit input-state hash for one module instance.
+@budget(max_heap_allocs: 0)
+pub fn module_state_hash(cfg: ModuleConfig, snap: DebugSnapshot, vel: VelocitySample, alloc_rate_bps: i64) -> u64 {
+    let h: u64 = cfg.config_hash()
+    h = fnv_mix_u64(h, if snap.in_level { 1u64 } else { 0u64 })
+    h = fnv_mix_u64(h, if snap.reduced_debug { 1u64 } else { 0u64 })
+    match cfg.kind {
+        .Minecraft => {
+            h = fnv_mix_str(h, snap.mc_version_name)
+            h = fnv_mix_str(h, snap.launched_version)
+            fnv_mix_str(h, snap.client_brand)
+        },
+        .Fps => {
+            h = fnv_mix_u64(h, if snap.has_fps { 1u64 } else { 0u64 })
+            h = fnv_mix_u64(h, i64_low_u32(snap.fps.to_i64()).to_u64())
+            h = fnv_mix_u64(h, i64_low_u32(snap.framerate_limit.to_i64()).to_u64())
+            fnv_mix_u64(h, if snap.vsync { 1u64 } else { 0u64 })
+        },
+        .Graphics => {
+            h = fnv_mix_u64(h, if snap.has_graphics { 1u64 } else { 0u64 })
+            h = fnv_mix_u64(h, i64_low_u32(snap.render_distance.to_i64()).to_u64())
+            h = fnv_mix_str(h, snap.graphics_preset)
+            h = fnv_mix_u64(h, match snap.clouds { .Off => 0u64, .Fast => 1u64, .Fancy => 2u64 })
+            h = fnv_mix_u64(h, i64_low_u32(snap.biome_blend_radius.to_i64()).to_u64())
+            let i: u64 = 0u64
+            while i < snap.post_effects.len() {
+                h = fnv_mix_str(h, snap.post_effects[i])
+                i += 1u64
+            }
+            h
+        },
+        .Server => {
+            h = fnv_mix_u64(h, if snap.has_integrated_server { 1u64 } else { 0u64 })
+            h = fnv_mix_str(h, snap.server_brand)
+            h = fnv_mix_u64(h, i64_low_u32(round_f64_to_i64(snap.smoothed_tick_ms)).to_u64())
+            h = fnv_mix_u64(h, if snap.has_connection { 1u64 } else { 0u64 })
+            h = fnv_mix_u64(h, i64_low_u32(round_f64_to_i64(snap.avg_packets_sent)).to_u64())
+            h = fnv_mix_u64(h, i64_low_u32(round_f64_to_i64(snap.avg_packets_received)).to_u64())
+            fnv_mix_u64(h, match snap.tick_status { .Normal => 0u64, .Frozen => 1u64, .Stepping => 2u64, .Sprinting => 3u64 })
+        },
+        .Coords => {
+            h = fnv_mix_u64(h, if snap.has_camera { 1u64 } else { 0u64 })
+            h = fnv_mix_u64(h, i64_low_u32(round_f64_to_i64(snap.cam_x * 1000.0f64)).to_u64())
+            h = fnv_mix_u64(h, i64_low_u32(round_f64_to_i64(snap.cam_y * 100000.0f64)).to_u64())
+            h = fnv_mix_u64(h, i64_low_u32(round_f64_to_i64(snap.cam_z * 1000.0f64)).to_u64())
+            h = fnv_mix_u64(h, i64_low_u32(round_f64_to_i64(vel.vx * 1000.0f64)).to_u64())
+            h = fnv_mix_u64(h, i64_low_u32(round_f64_to_i64(vel.vy * 1000.0f64)).to_u64())
+            fnv_mix_u64(h, i64_low_u32(round_f64_to_i64(vel.vz * 1000.0f64)).to_u64())
+        },
+        .Chunks => {
+            h = fnv_mix_u64(h, if snap.has_chunks { 1u64 } else { 0u64 })
+            h = fnv_mix_u64(h, i64_low_u32(snap.rendered_sections.to_i64()).to_u64())
+            h = fnv_mix_u64(h, i64_low_u32(snap.total_sections.to_i64()).to_u64())
+            h = fnv_mix_u64(h, if snap.smart_cull { 1u64 } else { 0u64 })
+            h = fnv_mix_u64(h, i64_low_u32(snap.pending_chunks.to_i64()).to_u64())
+            h = fnv_mix_u64(h, i64_low_u32(snap.pending_uploads.to_i64()).to_u64())
+            h = fnv_mix_u64(h, i64_low_u32(snap.available_buffers.to_i64()).to_u64())
+            h = fnv_mix_u64(h, i64_low_u32(snap.client_chunk_cache_cap.to_i64()).to_u64())
+            h = fnv_mix_u64(h, i64_low_u32(snap.loaded_chunks_client.to_i64()).to_u64())
+            h = fnv_mix_u64(h, i64_low_u32((snap.loaded_chunks_server ?? -1i32).to_i64()).to_u64())
+            h = fnv_mix_u64(h, i64_low_u32(snap.forceloaded_chunks.to_i64()).to_u64())
+            h = fnv_mix_u64(h, i64_low_u32((snap.spawn_chunks ?? -1i32).to_i64()).to_u64())
+            h = fnv_mix_u64(h, i64_low_u32(block_to_chunk(floor_to_i32(snap.cam_x)).to_i64()).to_u64())
+            fnv_mix_u64(h, i64_low_u32(block_to_chunk(floor_to_i32(snap.cam_z)).to_i64()).to_u64())
+        },
+        .Location => {
+            h = fnv_mix_str(h, snap.dimension_id)
+            h = fnv_mix_str(h, snap.biome_id)
+            h = fnv_mix_u64(h, i64_low_u32(round_f64_to_i64(snap.cam_yaw * 10.0f64)).to_u64())
+            h = fnv_mix_u64(h, i64_low_u32(round_f64_to_i64(snap.cam_pitch * 10.0f64)).to_u64())
+            h = fnv_mix_u64(h, if snap.client_chunk_loaded { 1u64 } else { 0u64 })
+            h = fnv_mix_u64(h, snap.light_total.to_u64() | (snap.light_sky.to_u64() << 8u64) | (snap.light_block.to_u64() << 16u64))
+            h = fnv_mix_u64(h, snap.server_light_sky.to_u64() | (snap.server_light_block.to_u64() << 8u64))
+            h = fnv_mix_u64(h, i64_low_u32(round_f64_to_i64(snap.local_difficulty * 100.0f64)).to_u64())
+            h = fnv_mix_u64(h, i64_low_u32(round_f64_to_i64(snap.clamped_difficulty * 100.0f64)).to_u64())
+            h = fnv_mix_u64(h, i64_low_u32(snap.overworld_clock_time).to_u64())
+            h = fnv_mix_u64(h, match snap.slime_chunk { .Unknown => 0u64, .Yes => 1u64, .No => 2u64 })
+            let i: u64 = 0u64
+            while i < snap.heightmaps_client.len() {
+                h = fnv_mix_str(h, snap.heightmaps_client[i].label)
+                h = fnv_mix_u64(h, i64_low_u32(snap.heightmaps_client[i].y.to_i64()).to_u64())
+                i += 1u64
+            }
+            let j: u64 = 0u64
+            while j < snap.heightmaps_server.len() {
+                h = fnv_mix_str(h, snap.heightmaps_server[j].label)
+                h = fnv_mix_u64(h, i64_low_u32(snap.heightmaps_server[j].y.to_i64()).to_u64())
+                j += 1u64
+            }
+            h
+        },
+        .Entity => {
+            h = fnv_mix_u64(h, if snap.has_entities { 1u64 } else { 0u64 })
+            h = fnv_mix_str(h, snap.particles_str)
+            h = fnv_mix_u64(h, i64_low_u32(snap.rendered_entities.to_i64()).to_u64())
+            h = fnv_mix_u64(h, i64_low_u32(snap.total_entities.to_i64()).to_u64())
+            h = fnv_mix_u64(h, if snap.has_mob_counts { 1u64 } else { 0u64 })
+            let i: u64 = 0u64
+            while i < 8u64 {
+                h = fnv_mix_u64(h, i64_low_u32(snap.mob_counts[i].to_i64()).to_u64())
+                i += 1u64
+            }
+            h
+        },
+        .Sound => {
+            h = fnv_mix_u64(h, if snap.has_sounds { 1u64 } else { 0u64 })
+            h = fnv_mix_u64(h, i64_low_u32(snap.sounds_playing.to_i64()).to_u64())
+            h = fnv_mix_u64(h, i64_low_u32(snap.sounds_max.to_i64()).to_u64())
+            h = fnv_mix_u64(h, i64_low_u32(snap.ambient_playing.to_i64()).to_u64())
+            h = fnv_mix_u64(h, i64_low_u32(snap.ambient_max.to_i64()).to_u64())
+            let mv: i64 = match snap.mood { .Some(m) => round_f64_to_i64(m * 100.0f64), .None => -1i64 }
+            fnv_mix_u64(h, i64_low_u32(mv).to_u64())
+        },
+        .Help => {
+            let bits: u64 = (if snap.has_help_state { 1u64 } else { 0u64 })
+                | (if snap.show_profiler_chart { 2u64 } else { 0u64 })
+                | (if snap.show_fps_charts { 4u64 } else { 0u64 })
+                | (if snap.show_network_charts { 8u64 } else { 0u64 })
+            fnv_mix_u64(h, bits)
+        },
+        .MiscLeft => {
+            let i: u64 = 0u64
+            while i < snap.misc_left.len() {
+                h = fnv_mix_str(h, snap.misc_left[i].text)
+                h = fnv_mix_u64(h, if snap.misc_left[i].allowed_in_reduced { 1u64 } else { 0u64 })
+                i += 1u64
+            }
+            h
+        },
+        .MiscRight => {
+            let i: u64 = 0u64
+            while i < snap.misc_right.len() {
+                h = fnv_mix_str(h, snap.misc_right[i].text)
+                h = fnv_mix_u64(h, if snap.misc_right[i].allowed_in_reduced { 1u64 } else { 0u64 })
+                i += 1u64
+            }
+            h
+        },
+        .System => {
+            if snap.local_clock is .Some(c) {
+                h = fnv_mix_u64(h, i64_low_u32(c.year.to_i64()).to_u64())
+                h = fnv_mix_u64(h, c.month.to_u64() | (c.day.to_u64() << 8u64) | (c.hour.to_u64() << 16u64) | (c.minute.to_u64() << 24u64) | (c.second.to_u64() << 32u64) | (c.millis.to_u64() << 40u64))
+            }
+            h = fnv_mix_str(h, snap.java_version)
+            h = fnv_mix_u64(h, snap.mem_max_bytes)
+            h = fnv_mix_u64(h, snap.mem_total_bytes)
+            h = fnv_mix_u64(h, snap.mem_free_bytes)
+            h = fnv_mix_u64(h, i64_low_u32(alloc_rate_bps / 1_048_576i64).to_u64())
+            h = fnv_mix_str(h, snap.cpu_info)
+            h = fnv_mix_u64(h, i64_low_u32(snap.window_w.to_i64()).to_u64())
+            h = fnv_mix_u64(h, i64_low_u32(snap.window_h.to_i64()).to_u64())
+            h = fnv_mix_str(h, snap.gpu_vendor)
+            h = fnv_mix_str(h, snap.gpu_name)
+            h = fnv_mix_u64(h, i64_low_u32(round_f64_to_i64(snap.gpu_utilization_pct * 10.0f64)).to_u64())
+            h = fnv_mix_str(h, snap.graphics_api)
+            fnv_mix_str(h, snap.gpu_driver)
+        },
+        .Target => {
+            if snap.target_block is .Some(b) {
+                h = fnv_mix_u64(h, 1u64)
+                h = fnv_mix_u64(h, i64_low_u32(b.x.to_i64()).to_u64())
+                h = fnv_mix_u64(h, i64_low_u32(b.y.to_i64()).to_u64())
+                h = fnv_mix_u64(h, i64_low_u32(b.z.to_i64()).to_u64())
+                h = fnv_mix_str(h, b.id)
+                let i: u64 = 0u64
+                while i < b.props.len() {
+                    h = fnv_mix_str(h, b.props[i].key)
+                    h = fnv_mix_str(h, b.props[i].value)
+                    i += 1u64
+                }
+                let j: u64 = 0u64
+                while j < b.tags.len() {
+                    h = fnv_mix_str(h, b.tags[j])
+                    j += 1u64
+                }
+            }
+            if snap.target_fluid is .Some(f) {
+                h = fnv_mix_u64(h, 2u64)
+                h = fnv_mix_u64(h, i64_low_u32(f.x.to_i64()).to_u64())
+                h = fnv_mix_u64(h, i64_low_u32(f.y.to_i64()).to_u64())
+                h = fnv_mix_u64(h, i64_low_u32(f.z.to_i64()).to_u64())
+                h = fnv_mix_str(h, f.id)
+                let i: u64 = 0u64
+                while i < f.props.len() {
+                    h = fnv_mix_str(h, f.props[i].key)
+                    h = fnv_mix_str(h, f.props[i].value)
+                    i += 1u64
+                }
+                let j: u64 = 0u64
+                while j < f.tags.len() {
+                    h = fnv_mix_str(h, f.tags[j])
+                    j += 1u64
+                }
+            }
+            if snap.target_entity is .Some(e) {
+                h = fnv_mix_u64(h, 3u64)
+                h = fnv_mix_str(h, e.id)
+                let j: u64 = 0u64
+                while j < e.tags.len() {
+                    h = fnv_mix_str(h, e.tags[j])
+                    j += 1u64
+                }
+            }
+            h
+        },
+        .Empty => h,
+    }
+}
+
+/// Cached formatted output for one module slot (mirrors upstream `BaseModule` caching).
+pub struct ModuleCacheEntry {
+    /// `true` when the cached lines must be recomputed on the next frame.
+    pub dirty: bool
+    /// `true` once `state_hash` has been computed.
+    pub has_hash: bool
+    /// Last observed `module_state_hash`.
+    pub state_hash: u64
+    /// `reduced_debug` flag used to build `lines`.
+    pub cached_reduced: bool
+    /// Monotonic timestamp (ms) of the last refresh.
+    pub last_update_ms: u64
+    /// `true` once updated at least once.
+    pub has_updated: bool
+    /// Cached formatted lines.
+    pub lines: Vec<StyledLine>
+    /// Total number of times `format_module` was executed for this slot (for cache tests/diagnostics).
+    pub format_calls: u64
+}
+
+/// Creates a fresh dirty `ModuleCacheEntry`.
+pub fn ModuleCacheEntry.new() -> ModuleCacheEntry {
+    ModuleCacheEntry {
+        dirty: true
+        has_hash: false
+        state_hash: 0u64
+        cached_reduced: false
+        last_update_ms: 0u64
+        has_updated: false
+        lines: Vec.new<StyledLine>()
+        format_calls: 0u64
+    }
+}
+
+/// Marks this entry dirty so it recomputes on the next refresh.
+@budget(max_heap_allocs: 0)
+pub fn ModuleCacheEntry.mark_dirty(mut e: ModuleCacheEntry) {
+    e.dirty = true
+}
+
+/// Updates `e` if needed according to `performance_optimizations`, `updates_every_frame()`,
+/// `STATIC_REFRESH_INTERVAL_MS` (`250 ms`), `state_hash`, and `reduced_debug`.
+pub fn ModuleCacheEntry.refresh(
+    mut e: ModuleCacheEntry,
+    cfg: ModuleConfig,
+    snap: DebugSnapshot,
+    vel: VelocitySample,
+    alloc_rate_bps: i64,
+    reduced_debug: bool,
+    perf_opt: bool,
+    now_ms: u64,
+    loc: LocaleOverrides,
+) {
+    let red: bool = reduced_debug || snap.reduced_debug
+    if !perf_opt {
+        e.lines = format_module(cfg, snap, vel, alloc_rate_bps, red, loc)
+        e.cached_reduced = red
+        e.dirty = false
+        e.last_update_ms = now_ms
+        e.has_updated = true
+        e.format_calls += 1u64
+        return
+    }
+    let reduced_changed: bool = e.has_updated && e.cached_reduced != red
+    let should_poll: bool = cfg.kind.updates_every_frame()
+        || e.dirty
+        || reduced_changed
+        || !e.has_updated
+        || now_ms >= e.last_update_ms + STATIC_REFRESH_INTERVAL_MS
+    if should_poll {
+        let next_hash: u64 = module_state_hash(cfg, snap, vel, alloc_rate_bps)
+        if !e.has_hash || e.state_hash != next_hash || reduced_changed {
+            e.state_hash = next_hash
+            e.has_hash = true
+            e.dirty = true
+        }
+        e.last_update_ms = now_ms
+        e.has_updated = true
+    }
+    if e.dirty || e.cached_reduced != red {
+        e.lines = format_module(cfg, snap, vel, alloc_rate_bps, red, loc)
+        e.cached_reduced = red
+        e.dirty = false
+        e.format_calls += 1u64
+    }
+}
+
+/// Per-column module cache matching upstream `DebugRenderer` + `BaseModule.markAllDirty`.
+pub struct ColumnCache {
+    /// One cache entry per module slot in the column.
+    pub entries: Vec<ModuleCacheEntry>
+}
+
+/// Creates an empty `ColumnCache`.
+pub fn ColumnCache.new() -> ColumnCache {
+    ColumnCache { entries: Vec.new<ModuleCacheEntry>() }
+}
+
+/// Clears all cached entries (e.g. on world load or shutdown).
+@budget(max_heap_allocs: 0)
+pub fn ColumnCache.clear(mut c: ColumnCache) {
+    c.entries.clear()
+}
+
+/// Marks every cached entry dirty (called on config save/reload).
+@budget(max_heap_allocs: 0)
+pub fn ColumnCache.mark_all_dirty(mut c: ColumnCache) {
+    let i: u64 = 0u64
+    while i < c.entries.len() {
+        c.entries[i].dirty = true
+        i += 1u64
+    }
+}
+
+/// Builds the full formatted line list for one column, respecting `space_modules` and caching.
+pub fn build_column_lines(
+    mut cache: ColumnCache,
+    mods: [ModuleConfig],
+    general: GeneralOptions,
+    snap: DebugSnapshot,
+    vel: VelocitySample,
+    alloc_rate_bps: i64,
+    now_ms: u64,
+    loc: LocaleOverrides,
+) -> Vec<StyledLine> {
+    if cache.entries.len() != mods.len() {
+        cache.entries.clear()
+        let k: u64 = 0u64
+        while k < mods.len() {
+            cache.entries.push(ModuleCacheEntry.new())
+            k += 1u64
+        }
+    }
+    let out: Vec<StyledLine> = Vec.new<StyledLine>()
+    let i: u64 = 0u64
+    while i < mods.len() {
+        if mods[i].enabled {
+            let entry: ModuleCacheEntry = cache.entries.replace(i, ModuleCacheEntry.new()) ?? ModuleCacheEntry.new()
+            entry.refresh(mods[i], snap, vel, alloc_rate_bps, snap.reduced_debug, general.performance_optimizations, now_ms, loc)
+            let li: u64 = 0u64
+            while li < entry.lines.len() {
+                out.push(entry.lines[li].clone())
+                li += 1u64
+            }
+            let _tmp: ModuleCacheEntry = cache.entries.replace(i, move entry) ?? ModuleCacheEntry.new()
+            if general.space_modules {
+                out.push(StyledLine.empty())
+            }
+        }
+        i += 1u64
+    }
+    out
+}
+
+/// Measures the unscaled (`scale = 1.0`) width of a `StyledLine` by summing plain spans
+/// (avoiding `OP_UI_MEASURE_TEXT`'s `GLYPH_FLAG_RICH` bug).
+pub fn measure_styled_line_unscaled(line: StyledLine) -> f32 needs { marrow.Ui } {
+    let total: f32 = 0.0f32
+    let i: u64 = 0u64
+    while i < line.spans.len() {
+        let sp: TextSpan = line.spans[i].clone()
+        if sp.text.len() > 0u64 {
+            let w: f32 = marrow.Ui.measure_text(sp.text, 0u8, 1.0f32, 0u8)
+            if std.f32.is_finite(w) && w > 0.0f32 {
+                total += w
+            }
+        }
+        i += 1u64
+    }
+    total
+}
+
+/// Renders one column of `StyledLine`s with sharp `0px` ARGB translucent background plates
+/// and per-span 24-bit RGB text, matching upstream `DebugRenderer.drawLeftText` / `drawRightText`.
+/// Returns the number of non-empty lines drawn.
+pub fn render_debug_column(
+    lines: [StyledLine],
+    side: Position,
+    screen_w: f32,
+    general: GeneralOptions,
+    anim: AnimState,
+) -> u32 needs { marrow.Ui } {
+    let sc_d: f64 = clamp_f64_finite(general.font_scale, MIN_FONT_SCALE, MAX_FONT_SCALE, 1.0f64)
+    let sc: f32 = sc_d.to_f32()
+    let bg_rgba: u32 = argb_to_rgba(general.background_color)
+    let draw_bg: bool = (bg_rgba & 0xFFu32) != 0u32
+    let base_flags: u8 = marrow.GLYPH_FLAG_NO_NODE | (if general.shadow_text { marrow.GLYPH_FLAG_SHADOW } else { 0u8 })
+    let prefix: str = if side == Position.Right { "betterf3.hud.r" } else { "betterf3.hud.l" }
+
+    // Pass 1: background plates (matches upstream drawBackground before text).
+    let widths: Vec<f32> = Vec.with_capacity<f32>(lines.len())
+    let i: u64 = 0u64
+    while i < lines.len() {
+        let w: f32 = if lines[i].is_empty() { 0.0f32 } else { measure_styled_line_unscaled(lines[i]) }
+        widths.push(w)
+        if draw_bg && w > 0.0f32 {
+            let plate: LinePlate = compute_line_plate(screen_w, sc_d, i, w, side, general.animations, anim.x_pos)
+            marrow.Ui.surface(
+                plate.bg,
+                marrow.SurfaceStyle {
+                    mode: marrow.SURF_SOLID_RECT
+                    rgba0: bg_rgba
+                    rgba1: 0u32
+                    radius_px: 0u8
+                    border_half_px: 0u8
+                    uv: (0u16, 0u16, 0u16, 0u16)
+                    aux: (0u8, 0u8, 0u8, 0u8)
+                    flags: 0u8
+                },
+            )
+        }
+        i += 1u64
+    }
+
+    // Pass 2: colored text spans.
+    let drawn: u32 = 0u32
+    let j: u64 = 0u64
+    while j < lines.len() {
+        let w: f32 = widths[j]
+        if w > 0.0f32 {
+            let plate: LinePlate = compute_line_plate(screen_w, sc_d, j, w, side, general.animations, anim.x_pos)
+            let pen_x: f32 = plate.text_x
+            let si: u64 = 0u64
+            while si < lines[j].spans.len() {
+                let sp: TextSpan = lines[j].spans[si].clone()
+                if sp.text.len() > 0u64 {
+                    let fl: u8 = base_flags
+                        | (if sp.bold { marrow.GLYPH_FLAG_BOLD } else { 0u8 })
+                        | (if sp.italic { marrow.GLYPH_FLAG_ITALIC } else { 0u8 })
+                    marrow.Ui.glyph_run(prefix, sp.text, pen_x, plate.text_y, 0u8, sc, rgb_to_rgba(sp.rgb), fl)
+                    let sw: f32 = marrow.Ui.measure_text(sp.text, 0u8, 1.0f32, 0u8)
+                    if std.f32.is_finite(sw) && sw > 0.0f32 {
+                        pen_x += sw * sc
+                    }
+                }
+                si += 1u64
+            }
+            drawn += 1u32
+        }
+        j += 1u64
+    }
+    drawn
+}

@@ -1,0 +1,390 @@
+namespace betterf3
+
+// SimHost integration tests covering lifecycle, `.bcfg` persistence & reload,
+// `/betterf3` commands, all 5 interactive config GUI screens, two-step Escape,
+// module add/reorder/edit/recolor/delete, and `render_debug_column`.
+
+test "sim_config_bcfg_roundtrip_reload_and_corrupt_fallback" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer {
+        provide { marrow.SimHost(sim) } { on_shutdown() }
+        marrow.sim_close(move sim)
+    }
+
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        let c0: Config = load_config()
+        assert c0.is_default()
+
+        let c1: Config = Config.defaults()
+        c1.general.space_modules = true
+        c1.general.shadow_text = false
+        c1.general.font_scale = 1.25f64
+        c1.general.animation_speed = 2.5f64
+        c1.general.background_color = 0x9922_3344u32
+        c1.general.performance_optimizations = false
+        c1.general.set_always_show_tps(true)
+        let sys: ModuleConfig = c1.modules_right[0u64].clone()
+        sys.memory_color_toggle = false
+        sys.time_format = "hh:mm a"
+        c1.modules_right[0u64] = sys
+        save_config(c1)
+        on_config_reload()
+
+        let c2: Config = load_config()
+        assert c2.equals(c1)
+
+        // Corrupt values fail closed cleanly without trapping.
+        marrow.Save.cfg_set(CFG_FONT_SCALE, "NaN")
+        marrow.Save.cfg_set(CFG_ANIMATION_SPEED, "999")
+        marrow.Save.cfg_set(CFG_BACKGROUND_COLOR, "not-a-color")
+        marrow.Save.cfg_set(CFG_SHADOW_TEXT, "maybe")
+        marrow.Save.cfg_set(CFG_MODULES_LEFT, "{broken json")
+        let c3: Config = load_config()
+        assert std.f64.abs(c3.general.font_scale - 1.0f64) < 0.001f64
+        assert std.f64.abs(c3.general.animation_speed - 3.0f64) < 0.001f64
+        assert c3.general.background_color == DEFAULT_BACKGROUND_ARGB
+        assert c3.general.shadow_text
+        assert c3.modules_left.len() == 12u64
+        // Right column remained intact.
+        assert c3.modules_right[0u64].time_format == "hh:mm a"
+    }
+}
+
+test "sim_client_commands_and_all_five_gui_screens" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer {
+        provide { marrow.SimHost(sim) } { on_shutdown() }
+        marrow.sim_close(move sim)
+    }
+
+    assert parse_client_command("/betterf3") == .OpenRoot
+    assert parse_client_command("betterf3 config") == .OpenRoot
+    assert parse_client_command("/betterf3 general") == .OpenGeneral
+    assert parse_client_command("/betterf3 left") == .OpenLeft
+    assert parse_client_command("/betterf3 right") == .OpenRight
+    assert parse_client_command("/betterf3 reload") == .ReloadConfig
+    assert parse_client_command("/betterf3 reset") == .ResetConfig
+    assert parse_client_command("/betterf3 unknown") == .Ignore
+    assert parse_client_command("/gamemode creative") == .Ignore
+
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+        s.viewport_w = 640i32
+        s.viewport_h = 360i32
+        s.current_command_text = "betterf3"
+    })
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_client_command()
+        on_client_tick()
+        on_hud_2d()
+    }
+
+    // Root -> General -> toggle space_modules -> Done (saves).
+    marrow.sim_click(sim, "betterf3.root.general")
+    provide { marrow.SimHost(sim) } { on_hud_2d() }
+    marrow.sim_click(sim, "betterf3.gen.space_modules")
+    provide { marrow.SimHost(sim) } { on_hud_2d() }
+    marrow.sim_click(sim, "betterf3.gen.done")
+    provide { marrow.SimHost(sim) } {
+        on_hud_2d()
+        assert load_config().general.space_modules
+    }
+
+    // Root -> Left Modules -> swap row 1 (FPS) up to row 0 -> select row 0 -> Edit -> toggle enable -> Done.
+    marrow.sim_click(sim, "betterf3.root.left")
+    provide { marrow.SimHost(sim) } { on_hud_2d() }
+    marrow.sim_click(sim, "betterf3.mods.up.1")
+    provide { marrow.SimHost(sim) } { on_hud_2d() }
+    marrow.sim_click(sim, "betterf3.mods.edit")
+    provide { marrow.SimHost(sim) } { on_hud_2d() }
+    marrow.sim_click(sim, "betterf3.edit.color_high.swatch")
+    provide { marrow.SimHost(sim) } { on_hud_2d() }
+    marrow.sim_click(sim, "betterf3.edit.color_high.pal.p11") // MC_AQUA
+    provide { marrow.SimHost(sim) } { on_hud_2d() }
+    marrow.sim_click(sim, "betterf3.edit.done")
+    provide { marrow.SimHost(sim) } {
+        on_hud_2d()
+        let after: Config = load_config()
+        assert after.modules_left[0u64].kind == .Fps
+        assert after.modules_left[0u64].color_a == MC_AQUA
+        assert after.modules_left[1u64].kind == .Minecraft
+    }
+
+    // Modules -> Add Module -> pick default (Empty/Separator) -> confirm (12 -> 13) -> Delete (13 -> 12) -> Done.
+    marrow.sim_click(sim, "betterf3.mods.add")
+    provide { marrow.SimHost(sim) } { on_hud_2d() }
+    marrow.sim_click(sim, "betterf3.add.item.fps")
+    provide { marrow.SimHost(sim) } { on_hud_2d() }
+    marrow.sim_click(sim, "betterf3.add.confirm")
+    provide { marrow.SimHost(sim) } {
+        on_hud_2d()
+        assert load_config().modules_left.len() == 13u64
+    }
+    marrow.sim_click(sim, "betterf3.mods.delete")
+    provide { marrow.SimHost(sim) } { on_hud_2d() }
+    marrow.sim_click(sim, "betterf3.mods.done")
+    provide { marrow.SimHost(sim) } {
+        on_hud_2d()
+        assert load_config().modules_left.len() == 12u64
+    }
+
+    // World load clears session-only screen (no ghost screen!).
+    provide { marrow.SimHost(sim) } {
+        on_world_load()
+        let .Some(lease) = try_claim_state() else { assert false; return }
+        let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+        assert !sl[0u64].gui.open
+        assert !sl[0u64].gui.pending_open
+        release_state(move lease)
+    }
+
+    // `/betterf3 reset` restores defaults.
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+        s.current_command_text = "betterf3 reset"
+    })
+    provide { marrow.SimHost(sim) } {
+        on_client_command()
+        assert load_config().is_default()
+    }
+}
+
+test "sim_two_step_escape_and_sorted_module_kinds" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+
+    provide { marrow.SimHost(sim) } {
+        let sorted: Vec<ModuleKind> = sorted_module_kinds()
+        assert sorted.len() == 15u64
+        assert sorted[0u64] == .Chunks
+        assert sorted[14u64] == .Target
+
+        let cfg: Config = Config.defaults()
+        let g: GuiState = GuiState.new()
+        g.enter_open(cfg, .Modules, .Left)
+        assert g.enter_edit_module(4u64) // Coords
+        g.any_text_focused = true
+        g.open_palette = .ColorA
+
+        // 1st Escape: blurs focused text field, stays on EditModule.
+        assert handle_gui_escape(mut g, mut cfg) == .Consumed
+        assert !g.any_text_focused && g.page == .EditModule
+        // 2nd Escape: closes inline palette, stays on EditModule.
+        assert handle_gui_escape(mut g, mut cfg) == .Consumed
+        assert g.open_palette == .None && g.page == .EditModule
+        // 3rd Escape: returns to Modules.
+        assert handle_gui_escape(mut g, mut cfg) == .Consumed
+        assert g.page == .Modules
+        // 4th Escape: saves Modules and returns to Root.
+        assert g.swap_modules(0u64, 1u64)
+        assert handle_gui_escape(mut g, mut cfg) == .ConsumedAndSave
+        assert g.page == .Root && cfg.modules_left[0u64].kind == .Fps
+        // 5th Escape: closes screen.
+        assert handle_gui_escape(mut g, mut cfg) == .Close
+    }
+}
+
+test "sim_render_debug_column_emits_plates_and_spans" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+
+    let snap: DebugSnapshot = DebugSnapshot.empty()
+    snap.in_level = true
+    snap.mc_version_name = "26.4.1"
+    snap.launched_version = "26.4.1"
+    snap.client_brand = "vanilla"
+    snap.has_fps = true
+    snap.fps = 45i32
+    snap.framerate_limit = 120i32
+
+    let cfg: Config = Config.defaults()
+    cfg.general.space_modules = true
+    let cache: ColumnCache = ColumnCache.new()
+    let loc: LocaleOverrides = LocaleOverrides.empty()
+    let lines: Vec<StyledLine> = build_column_lines(
+        mut cache, cfg.modules_left.view_of(), cfg.general, snap,
+        VelocitySample.zero(), 0i64, 100u64, loc,
+    )
+    let anim: AnimState = AnimState.new()
+    let _v: bool = anim.request_visible(true, false)
+
+    let drawn: u32 = provide { marrow.SimHost(sim) } {
+        render_debug_column(lines.view_of(), .Left, 640.0f32, cfg.general, anim)
+    }
+    // Minecraft + FPS + Server ("Tick Manager Status: running") + Help ("For help: Press F3 + Q") = 4 lines; blank spacers skipped.
+    assert drawn == 4u32
+    let (surf_n, glyph_n): (u64, u64) = std.sync.Shared.with_mutex<marrow.SimState, (u64, u64)>(sim, |mut s: marrow.SimState| -> (u64, u64) {
+        (s.surfaces.len(), s.glyphs.len())
+    })
+    assert surf_n == 4u64
+    assert glyph_n >= 5u64
+}
+
+test "sim_edit_screen_renders_every_module_kind_without_trap" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+        s.viewport_w = 1147i32 // 3440x1440 @ guiScale 3
+        s.viewport_h = 480i32
+    })
+    let kinds: Vec<ModuleKind> = all_module_kinds()
+    let cfg: Config = Config.defaults()
+    let g: GuiState = GuiState.new()
+    g.open = true
+    let i: u64 = 0u64
+    while i < kinds.len() {
+        g.mod_draft.clear()
+        g.mod_draft.push(ModuleConfig.defaults(kinds[i]))
+        assert g.enter_edit_module(0u64)
+        provide { marrow.SimHost(sim) } {
+            let act: GuiAction = render_config_gui(mut g, mut cfg)
+            assert act == .None
+        }
+        i += 1u64
+    }
+}
+
+test "sim_module_edge_cases_and_tps_ping_mutex" {
+    // GPU utilization: 0 -> N/A, >100 -> red 100%, NaN -> N/A; memory >=90% -> red, toggle off -> value_color.
+    let s: DebugSnapshot = DebugSnapshot.empty()
+    s.has_gpu_util = true
+    s.gpu_utilization_pct = 0.0f64
+    let sys_cfg: ModuleConfig = ModuleConfig.defaults(.System)
+    let l0: Vec<StyledLine> = format_module_en(sys_cfg, s, VelocitySample.zero(), 0i64, false)
+    assert l0.len() == 1u64 && l0[0u64].plain_text() == "GPU Utilization: N/A"
+
+    s.gpu_utilization_pct = 125.0f64
+    let l1: Vec<StyledLine> = format_module_en(sys_cfg, s, VelocitySample.zero(), 0i64, false)
+    assert l1[0u64].plain_text() == "GPU Utilization: 100%"
+    assert l1[0u64].spans[l1[0u64].spans.len() - 1u64].rgb == MC_RED
+
+    s.has_gpu_util = false
+    s.has_memory = true
+    s.mem_max_bytes = 1000u64 * 1_048_576u64
+    s.mem_total_bytes = 950u64 * 1_048_576u64
+    s.mem_free_bytes = 0u64
+    let lm1: Vec<StyledLine> = format_module_en(sys_cfg, s, VelocitySample.zero(), 0i64, false)
+    assert lm1[0u64].spans[lm1[0u64].spans.len() - 1u64].rgb == MC_RED
+    sys_cfg.memory_color_toggle = false
+    let lm2: Vec<StyledLine> = format_module_en(sys_cfg, s, VelocitySample.zero(), 0i64, false)
+    assert lm2[0u64].spans[lm2[0u64].spans.len() - 1u64].rgb == sys_cfg.value_color
+
+    // Remote server brand (no tick ms), waiting chunk, and unknown slime chunk.
+    let rs: DebugSnapshot = DebugSnapshot.empty()
+    rs.in_level = true
+    rs.server_brand = "paper"
+    rs.tick_status = .Stepping
+    let sl: Vec<StyledLine> = format_module_en(ModuleConfig.defaults(.Server), rs, VelocitySample.zero(), 0i64, false)
+    assert sl[0u64].plain_text() == "paper"
+    assert sl[1u64].plain_text() == "Tick Manager Status: frozen - stepping"
+
+    rs.has_camera = true
+    rs.client_chunk_loaded = false
+    let ll: Vec<StyledLine> = format_module_en(ModuleConfig.defaults(.Location), rs, VelocitySample.zero(), 0i64, false)
+    assert ll[2u64].plain_text() == "Light: Waiting for chunk..."
+
+    // Invalid time_format falls back to HH:mm:ss without trapping.
+    let ts: DebugSnapshot = DebugSnapshot.empty()
+    ts.local_clock = .Some(LocalClock.epoch())
+    let bad_sys: ModuleConfig = ModuleConfig.defaults(.System)
+    bad_sys.time_format = "INVALID_ZZZ"
+    let tl: Vec<StyledLine> = format_module_en(bad_sys, ts, VelocitySample.zero(), 0i64, false)
+    assert tl[0u64].plain_text() == "Current Time: 00:00:00"
+
+    // LocaleOverrides drives translated output + reordered args.
+    let loc: LocaleOverrides = LocaleOverrides.empty()
+    loc.entries.insert("text.betterf3.line.minecraft", "MC")
+    loc.entries.insert("format.betterf3.default_no_colon", "%2$$s [%1$$s]")
+    let ms: DebugSnapshot = DebugSnapshot.empty()
+    ms.mc_version_name = "26.4.1"
+    ms.launched_version = "26.4.1"
+    ms.client_brand = "vanilla"
+    let ml: Vec<StyledLine> = format_module(ModuleConfig.defaults(.Minecraft), ms, VelocitySample.zero(), 0i64, false, loc)
+    assert ml[0u64].plain_text() == "26.4.1 (26.4.1/vanilla) [MC]"
+
+    // Per-line toggle disables only that line.
+    let cc: ModuleConfig = ModuleConfig.defaults(.Coords)
+    cc.set_line_enabled(0u32, false)
+    assert !cc.is_line_enabled(0u32) && cc.is_line_enabled(1u32)
+    let cl: Vec<StyledLine> = format_module_en(cc, rs, VelocitySample.zero(), 0i64, false)
+    assert cl.len() == 6u64
+    assert cl[0u64].plain_text().starts_with("Block:")
+
+    // GeneralOptions TPS/Ping mutual exclusion both directions + sanitize.
+    let g: GeneralOptions = GeneralOptions.defaults()
+    g.set_always_show_ping(true)
+    assert g.always_show_ping && !g.always_show_tps
+    g.set_always_show_tps(true)
+    assert g.always_show_tps && !g.always_show_ping
+    g.always_show_ping = true
+    let gs: GeneralOptions = g.sanitized()
+    assert !(gs.always_show_tps && gs.always_show_ping)
+}
+
+test "sim_on_input_escape_and_idle_hooks" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer {
+        provide { marrow.SimHost(sim) } { on_shutdown() }
+        marrow.sim_close(move sim)
+    }
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+        s.viewport_w = 640i32
+        s.viewport_h = 360i32
+        s.current_command_text = "betterf3 general"
+    })
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_client_command()
+        on_client_tick()
+    }
+    // Escape on General returns to Root (still open), and same-frame on_hud_2d does NOT double-pop!
+    marrow.sim_tap_key(sim, marrow.KEY_ESCAPE)
+    provide { marrow.SimHost(sim) } {
+        on_input()
+        on_hud_2d()
+        let .Some(lease) = try_claim_state() else { assert false; return }
+        let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+        assert sl[0u64].gui.open && sl[0u64].gui.page == .Root
+        release_state(move lease)
+    }
+}
+
+priv layer Bf3NoopInvoker: marrow.VtableInvoker {
+    fn on_error(_ctx: marrow.VtableCallCtx, _svc_id: u32, _op: u32, _code: i32) {}
+    fn call(
+        _ctx: marrow.VtableCallCtx,
+        _svc_id: u32,
+        _op: u32,
+        _in_bytes: [u8],
+        mut _out_buf: [u8],
+    ) -> i32 {
+        -1i32
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn budget_probe_idle_hooks() needs { marrow.Core, marrow.Ui, marrow.Input, marrow.Assets, marrow.Save } {
+    on_input()
+    on_hud_2d()
+}
+
+test "sim_idle_hooks_zero_heap_allocs_over_noop_vtable" {
+    let ctx: marrow.VtableCallCtx = marrow.VtableCallCtx {
+        vtable_addr: 0u64
+        host_ctx: 0u64
+        mod_slot: 0u32
+        granted_caps: 0u64
+    }
+    provide { Bf3NoopInvoker } {
+        provide {
+            marrow.Core = marrow.BmodCoreLayer(ctx),
+            marrow.Ui = marrow.BmodUiLayer(ctx),
+            marrow.Input = marrow.BmodInputLayer(ctx),
+            marrow.Assets = marrow.BmodAssetsLayer(ctx),
+            marrow.Save = marrow.BmodSaveLayer(ctx)
+        } {
+            budget_probe_idle_hooks()
+        }
+    }
+}

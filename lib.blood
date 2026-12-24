@@ -1,0 +1,804 @@
+namespace betterf3
+
+// Unofficial, clean-room Marrow port of TreyRuffy/BetterF3 (MIT) for
+// standalone vanilla Minecraft 26.4.1. Not made by, endorsed by, or affiliated
+// with cominixo, TreyRuffy, or Mojang Studios.
+
+/// Canonical Marrow mod identifier and Minecraft resource namespace.
+pub const MOD_ID: str = "betterf3"
+
+/// Marrow port semantic version string.
+pub const MOD_VERSION: str = "0.0.1"
+
+/// Upstream GitHub repository ported by this package.
+pub const UPSTREAM_REPO: str = "TreyRuffy/BetterF3"
+
+/// Upstream branch pinned for this port.
+pub const UPSTREAM_BRANCH: str = "architectury/26.3"
+
+/// Upstream mod version at the pinned commit (`v20.0.0`).
+pub const UPSTREAM_VERSION: str = "20.0.0"
+
+/// Pinned upstream Git commit SHA.
+pub const UPSTREAM_COMMIT: str = "d7c9ba60bad11e68dbfb7f1a210bb2c74e4bcc2f"
+
+/// Verified upstream SPDX license identifier.
+pub const UPSTREAM_LICENSE: str = "MIT"
+
+/// Target Minecraft Java Edition version.
+pub const TARGET_MC_VERSION: str = "26.4.1"
+
+/// Local `MarrowScreen` identifier for the BetterF3 config GUI (`"BF"`).
+pub const CONFIG_SCREEN_ID: u16 = 0x4246u16
+
+/// GLFW-compatible key code for `F3` (mapped from SDL3 scancode `60` by `InputDpiNormalizer`).
+pub const KEY_F3: u32 = 292u32
+
+/// Vanilla `Options.UNLIMITED_FRAMERATE_CUTOFF` in Minecraft `26.4.1`.
+pub const UNLIMITED_FRAMERATE_CUTOFF: i32 = 260i32
+
+/// Minimum allowed `Options.renderDistance` for `F3 + F`.
+pub const MIN_RENDER_DISTANCE: i32 = 2i32
+
+/// Maximum allowed `Options.renderDistance` for `F3 + F`.
+pub const MAX_RENDER_DISTANCE: i32 = 32i32
+
+/// Minimum allowed `Options.simulationDistance` for `F3 + Ctrl + F`.
+pub const MIN_SIMULATION_DISTANCE: i32 = 5i32
+
+/// Maximum allowed `Options.simulationDistance` for `F3 + Ctrl + F`.
+pub const MAX_SIMULATION_DISTANCE: i32 = 32i32
+
+/// Minimum allowed `animationSpeed` (matches upstream `GeneralOptionsScreen`).
+pub const MIN_ANIMATION_SPEED: f64 = 1.0f64
+
+/// Maximum allowed `animationSpeed` (matches upstream `GeneralOptionsScreen`).
+pub const MAX_ANIMATION_SPEED: f64 = 3.0f64
+
+/// Minimum allowed `fontScale` (matches upstream `GeneralOptionsScreen`).
+pub const MIN_FONT_SCALE: f64 = 0.1f64
+
+/// Maximum allowed `fontScale` (matches upstream `GeneralOptionsScreen`).
+pub const MAX_FONT_SCALE: f64 = 2.0f64
+
+/// Default ARGB background color behind each debug line (`0x6F505050`).
+pub const DEFAULT_BACKGROUND_ARGB: u32 = 0x6F50_5050u32
+
+/// Default `SystemModule` local time format pattern (`"HH:mm:ss"`).
+pub const DEFAULT_TIME_FORMAT: str = "HH:mm:ss"
+
+/// Maximum UTF-8 byte length stored for `SystemModule.time_format`.
+pub const MAX_TIME_FORMAT_BYTES: u64 = 64u64
+
+/// Minimum blank lines emitted by an `EmptyModule` separator.
+pub const MIN_EMPTY_LINES: u32 = 1u32
+
+/// Maximum blank lines emitted by an `EmptyModule` separator.
+pub const MAX_EMPTY_LINES: u32 = 20u32
+
+/// Maximum module entries permitted in a single column (bounds config size and memory).
+pub const MAX_MODULES_PER_SIDE: u64 = 64u64
+
+/// Maximum JSON config payload accepted by the fail-closed config parser (64 KiB).
+pub const MAX_CONFIG_JSON_BYTES: u64 = 65_536u64
+
+/// Starting horizontal slide-in offset in scaled GUI pixels (`Utils.START_X_POS`).
+pub const START_X_POS: i32 = 200i32
+
+/// Horizontal slide-out offset threshold where the closing animation finishes.
+pub const CLOSE_X_POS: i32 = 300i32
+
+/// Minimum interval in milliseconds between animation steps (`DebugMixin`).
+pub const ANIM_STEP_INTERVAL_MS: u64 = 10u64
+
+/// Refresh interval in milliseconds for non-per-frame modules (`DebugRenderer`).
+pub const STATIC_REFRESH_INTERVAL_MS: u64 = 250u64
+
+/// Sampling interval in milliseconds for JVM heap allocation rate (`SystemModule`).
+pub const ALLOC_RATE_INTERVAL_MS: u64 = 500u64
+
+/// Vanilla debug line row height in unscaled GUI pixels.
+pub const DEBUG_LINE_HEIGHT: f32 = 9.0f32
+
+/// Default unstyled debug text RGB color (`0xE0E0E0`, matching `DebugRenderer`).
+pub const COLOR_DEFAULT_TEXT: u32 = 0xE0_E0E0u32
+
+/// Minecraft `ChatFormatting.BLACK` RGB (`0x000000`).
+pub const MC_BLACK: u32 = 0x00_0000u32
+/// Minecraft `ChatFormatting.DARK_BLUE` RGB (`0x0000AA`).
+pub const MC_DARK_BLUE: u32 = 0x00_00AAu32
+/// Minecraft `ChatFormatting.DARK_GREEN` RGB (`0x00AA00`).
+pub const MC_DARK_GREEN: u32 = 0x00_AA00u32
+/// Minecraft `ChatFormatting.DARK_AQUA` RGB (`0x00AAAA`).
+pub const MC_DARK_AQUA: u32 = 0x00_AAAAu32
+/// Minecraft `ChatFormatting.DARK_RED` RGB (`0xAA0000`).
+pub const MC_DARK_RED: u32 = 0xAA_0000u32
+/// Minecraft `ChatFormatting.DARK_PURPLE` RGB (`0xAA00AA`).
+pub const MC_DARK_PURPLE: u32 = 0xAA_00AAu32
+/// Minecraft `ChatFormatting.GOLD` RGB (`0xFFAA00`).
+pub const MC_GOLD: u32 = 0xFF_AA00u32
+/// Minecraft `ChatFormatting.GRAY` RGB (`0xAAAAAA`).
+pub const MC_GRAY: u32 = 0xAA_AAAAu32
+/// Minecraft `ChatFormatting.DARK_GRAY` RGB (`0x555555`).
+pub const MC_DARK_GRAY: u32 = 0x55_5555u32
+/// Minecraft `ChatFormatting.BLUE` RGB (`0x5555FF`).
+pub const MC_BLUE: u32 = 0x55_55FFu32
+/// Minecraft `ChatFormatting.GREEN` RGB (`0x55FF55`).
+pub const MC_GREEN: u32 = 0x55_FF55u32
+/// Minecraft `ChatFormatting.AQUA` RGB (`0x55FFFF`).
+pub const MC_AQUA: u32 = 0x55_FFFFu32
+/// Minecraft `ChatFormatting.RED` RGB (`0xFF5555`).
+pub const MC_RED: u32 = 0xFF_5555u32
+/// Minecraft `ChatFormatting.LIGHT_PURPLE` RGB (`0xFF55FF`).
+pub const MC_LIGHT_PURPLE: u32 = 0xFF_55FFu32
+/// Minecraft `ChatFormatting.YELLOW` RGB (`0xFFFF55`).
+pub const MC_YELLOW: u32 = 0xFF_FF55u32
+/// Minecraft `ChatFormatting.WHITE` RGB (`0xFFFFFF`).
+pub const MC_WHITE: u32 = 0xFF_FFFFu32
+
+/// Upstream `MinecraftModule` default name RGB (`0xA0522D`).
+pub const COLOR_MINECRAFT_NAME: u32 = 0xA0_522Du32
+/// Upstream `ChunksModule` and `TargetModule` default name RGB (`0x00AAFF`).
+pub const COLOR_SKY_NAME: u32 = 0x00_AAFFu32
+/// Upstream `HelpModule`, `MiscLeftModule`, and `MiscRightModule` default name RGB (`0xFDFD96`).
+pub const COLOR_PASTEL_YELLOW: u32 = 0xFD_FD96u32
+
+/// FPS color tier matching upstream `FpsEnum`.
+@derive(Copy, Eq)
+pub enum FpsTier {
+    /// `>= 60` FPS.
+    High
+    /// `20..=59` FPS.
+    Medium
+    /// `< 20` FPS.
+    Low
+}
+
+/// Column placement matching upstream `PositionEnum`.
+@derive(Copy, Eq)
+pub enum Position {
+    /// Left debug column.
+    Left
+    /// Right debug column.
+    Right
+    /// Both debug columns.
+    Both
+}
+
+/// Horizontal cardinal direction matching Minecraft's `Direction` horizontal values.
+@derive(Copy, Eq)
+pub enum Facing {
+    /// `-Z`.
+    North
+    /// `+Z`.
+    South
+    /// `-X`.
+    West
+    /// `+X`.
+    East
+}
+
+/// Classifies `current_fps` into `High` (`>= 60`), `Medium` (`>= 20`), or `Low` (`< 20`).
+@budget(max_heap_allocs: 0)
+pub fn fps_tier(current_fps: i32) -> FpsTier {
+    if current_fps >= 60i32 {
+        .High
+    } else if current_fps >= 20i32 {
+        .Medium
+    } else {
+        .Low
+    }
+}
+
+/// Returns the legacy RGB color for a memory-usage percentage (`Utils.percentColor`).
+@budget(max_heap_allocs: 0)
+pub fn percent_color_rgb(percent: i32) -> u32 {
+    if percent >= 90i32 {
+        MC_RED
+    } else if percent >= 60i32 {
+        MC_YELLOW
+    } else {
+        MC_GREEN
+    }
+}
+
+/// Returns the 24-bit RGB color for a legacy Minecraft formatting hex digit (`'0'..'9'`, `'a'..'f'`).
+@budget(max_heap_allocs: 0)
+pub fn legacy_code_rgb(code: u8) -> Option<u32> {
+    let c: u8 = ascii_lower(code)
+    match c {
+        '0' => .Some(MC_BLACK),
+        '1' => .Some(MC_DARK_BLUE),
+        '2' => .Some(MC_DARK_GREEN),
+        '3' => .Some(MC_DARK_AQUA),
+        '4' => .Some(MC_DARK_RED),
+        '5' => .Some(MC_DARK_PURPLE),
+        '6' => .Some(MC_GOLD),
+        '7' => .Some(MC_GRAY),
+        '8' => .Some(MC_DARK_GRAY),
+        '9' => .Some(MC_BLUE),
+        'a' => .Some(MC_GREEN),
+        'b' => .Some(MC_AQUA),
+        'c' => .Some(MC_RED),
+        'd' => .Some(MC_LIGHT_PURPLE),
+        'e' => .Some(MC_YELLOW),
+        'f' => .Some(MC_WHITE),
+        _ => .None,
+    }
+}
+
+/// Returns one of the 16 classic Minecraft palette RGB colors by index `0..16`.
+@budget(max_heap_allocs: 0)
+pub fn mc_palette_rgb(idx: u32) -> u32 {
+    match idx {
+        0u32 => MC_BLACK,
+        1u32 => MC_DARK_BLUE,
+        2u32 => MC_DARK_GREEN,
+        3u32 => MC_DARK_AQUA,
+        4u32 => MC_DARK_RED,
+        5u32 => MC_DARK_PURPLE,
+        6u32 => MC_GOLD,
+        7u32 => MC_GRAY,
+        8u32 => MC_DARK_GRAY,
+        9u32 => MC_BLUE,
+        10u32 => MC_GREEN,
+        11u32 => MC_AQUA,
+        12u32 => MC_RED,
+        13u32 => MC_LIGHT_PURPLE,
+        14u32 => MC_YELLOW,
+        _ => MC_WHITE,
+    }
+}
+
+/// Masks a `u32` down to 24-bit `0x00RRGGBB`.
+@budget(max_heap_allocs: 0)
+pub fn mask_rgb(rgb: u32) -> u32 {
+    rgb & 0x00FF_FFFFu32
+}
+
+/// Converts a 24-bit `0x00RRGGBB` color to opaque Marrow `0xRRGGBBFF`.
+@budget(max_heap_allocs: 0)
+pub fn rgb_to_rgba(rgb: u32) -> u32 {
+    ((rgb & 0x00FF_FFFFu32) << 8u32) | 0xFFu32
+}
+
+/// Converts an upstream `0xAARRGGBB` color to Marrow `0xRRGGBBAA`.
+@budget(max_heap_allocs: 0)
+pub fn argb_to_rgba(argb: u32) -> u32 {
+    let rgb: u32 = argb & 0x00FF_FFFFu32
+    let a: u32 = (argb >> 24u32) & 0xFFu32
+    (rgb << 8u32) | a
+}
+
+/// Converts a Marrow `0xRRGGBBAA` color to upstream `0xAARRGGBB`.
+@budget(max_heap_allocs: 0)
+pub fn rgba_to_argb(rgba: u32) -> u32 {
+    let a: u32 = rgba & 0xFFu32
+    let rgb: u32 = (rgba >> 8u32) & 0x00FF_FFFFu32
+    (a << 24u32) | rgb
+}
+
+/// Wraps an angle in degrees into `[-180.0, 180.0)`, matching `Mth.wrapDegrees`.
+@budget(max_heap_allocs: 0)
+pub fn wrap_degrees(deg: f64) -> f64 {
+    if !std.f64.is_finite(deg) {
+        return 0.0f64
+    }
+    let turns: f64 = std.f64.floor((deg + 180.0f64) / 360.0f64)
+    let r: f64 = deg - turns * 360.0f64
+    if r >= 180.0f64 {
+        r - 360.0f64
+    } else if r < -180.0f64 {
+        r + 360.0f64
+    } else {
+        r
+    }
+}
+
+/// Converts a Minecraft yaw angle in degrees to its horizontal `Facing` (`Direction.fromYRot`).
+@budget(max_heap_allocs: 0)
+pub fn facing_from_yaw(yaw: f64) -> Facing {
+    if !std.f64.is_finite(yaw) {
+        return .South
+    }
+    let w: f64 = wrap_degrees(yaw)
+    let q: i32 = std.f64.floor(w / 90.0f64 + 0.5f64).to_i32() & 3i32
+    match q {
+        0i32 => .South,
+        1i32 => .West,
+        2i32 => .North,
+        _ => .East,
+    }
+}
+
+/// Clamps a finite `f64` to `[lo, hi]`, returning `fallback` when non-finite.
+@budget(max_heap_allocs: 0)
+pub fn clamp_f64_finite(v: f64, lo: f64, hi: f64, fallback: f64) -> f64 {
+    if !std.f64.is_finite(v) {
+        return fallback
+    }
+    if v < lo {
+        lo
+    } else if v > hi {
+        hi
+    } else {
+        v
+    }
+}
+
+/// Clamps an `i32` to `[lo, hi]`.
+@budget(max_heap_allocs: 0)
+pub fn clamp_i32(v: i32, lo: i32, hi: i32) -> i32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+/// Clamps a `u32` to `[lo, hi]`.
+@budget(max_heap_allocs: 0)
+pub fn clamp_u32(v: u32, lo: u32, hi: u32) -> u32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+/// Rounds a finite `f64` to the nearest `i64` (half away from `-inf`, matching `Math.round`),
+/// clamping out-of-range values and mapping non-finite inputs to `0`.
+@budget(max_heap_allocs: 0)
+pub fn round_f64_to_i64(v: f64) -> i64 {
+    if !std.f64.is_finite(v) {
+        return 0i64
+    }
+    let f: f64 = std.f64.floor(v + 0.5f64)
+    if f <= -9_000_000_000_000_000.0f64 {
+        -9_000_000_000_000_000i64
+    } else if f >= 9_000_000_000_000_000.0f64 {
+        9_000_000_000_000_000i64
+    } else {
+        f.to_i64()
+    }
+}
+
+/// Converts a finite `f64` coordinate to its floored `i32` block coordinate, clamped safely.
+@budget(max_heap_allocs: 0)
+pub fn floor_to_i32(v: f64) -> i32 {
+    if !std.f64.is_finite(v) {
+        return 0i32
+    }
+    let f: f64 = std.f64.floor(v)
+    if f <= -2_147_483_648.0f64 {
+        -2_147_483_648i32
+    } else if f >= 2_147_483_647.0f64 {
+        2_147_483_647i32
+    } else {
+        f.to_i32()
+    }
+}
+
+/// Arithmetic right shift by `4` (chunk coordinate from block coordinate).
+@budget(max_heap_allocs: 0)
+pub fn block_to_chunk(b: i32) -> i32 {
+    if b >= 0i32 {
+        b / 16i32
+    } else {
+        (b + 1i32) / 16i32 - 1i32
+    }
+}
+
+/// Arithmetic right shift by `5` (region coordinate from chunk coordinate).
+@budget(max_heap_allocs: 0)
+pub fn chunk_to_region(c: i32) -> i32 {
+    if c >= 0i32 {
+        c / 32i32
+    } else {
+        (c + 1i32) / 32i32 - 1i32
+    }
+}
+
+/// Lowercases a single ASCII byte.
+@budget(max_heap_allocs: 0)
+pub fn ascii_lower(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+}
+
+/// Uppercases a single ASCII byte.
+@budget(max_heap_allocs: 0)
+pub fn ascii_upper(b: u8) -> u8 {
+    if b >= 'a' && b <= 'z' { b - 32u8 } else { b }
+}
+
+/// Case-insensitive ASCII equality check.
+@budget(max_heap_allocs: 0)
+pub fn ascii_eq_ignore_case(a: str, b: str) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < a.len() {
+        if ascii_lower(a.byte(i)) != ascii_lower(b.byte(i)) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Decodes one ASCII hex digit (`0..=15`).
+@budget(max_heap_allocs: 0)
+pub fn hex_digit_val(b: u8) -> Option<u32> {
+    if b >= '0' && b <= '9' {
+        .Some((b - '0').to_u32())
+    } else if b >= 'a' && b <= 'f' {
+        .Some((b - 'a' + 10u8).to_u32())
+    } else if b >= 'A' && b <= 'F' {
+        .Some((b - 'A' + 10u8).to_u32())
+    } else {
+        .None
+    }
+}
+
+/// Encodes a nibble `0..=15` as an uppercase ASCII hex byte.
+@budget(max_heap_allocs: 0)
+pub fn hex_digit_upper(n: u32) -> u8 {
+    let v: u32 = n & 0xFu32
+    if v < 10u32 {
+        (48u32 + v).to_u8()
+    } else {
+        (65u32 + (v - 10u32)).to_u8()
+    }
+}
+
+/// Formats a 24-bit RGB color as `"#RRGGBB"`.
+pub fn format_hex_rgb(rgb: u32) -> str {
+    let v: u32 = mask_rgb(rgb)
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(7u64)
+    out.push_byte('#')
+    let shift: i32 = 20i32
+    while shift >= 0i32 {
+        out.push_byte(hex_digit_upper(v >> shift.to_u32()))
+        shift -= 4i32
+    }
+    bytes_to_str_lossless(out)
+}
+
+/// Formats a 32-bit ARGB color as `"#AARRGGBB"`.
+pub fn format_hex_argb(argb: u32) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(9u64)
+    out.push_byte('#')
+    let shift: i32 = 28i32
+    while shift >= 0i32 {
+        out.push_byte(hex_digit_upper(argb >> shift.to_u32()))
+        shift -= 4i32
+    }
+    bytes_to_str_lossless(out)
+}
+
+/// Parses a 24-bit RGB hex color (`#RRGGBB`, `0xRRGGBB`, `RRGGBB`, or 3-digit `#RGB`).
+pub fn parse_hex_rgb(raw: str) -> Option<u32> {
+    let t: str = raw.trim()
+    let body: str = strip_hex_prefix(t)
+    let n: u64 = body.len()
+    if n == 6u64 {
+        parse_hex_digits(body)
+    } else if n == 3u64 {
+        let .Some(r) = hex_digit_val(body.byte(0u64)) else { return .None }
+        let .Some(g) = hex_digit_val(body.byte(1u64)) else { return .None }
+        let .Some(b) = hex_digit_val(body.byte(2u64)) else { return .None }
+        .Some(((r * 17u32) << 16u32) | ((g * 17u32) << 8u32) | (b * 17u32))
+    } else {
+        .None
+    }
+}
+
+/// Parses a 32-bit ARGB hex color (`#AARRGGBB`, `0xAARRGGBB`, `AARRGGBB`, or 6-digit `#RRGGBB` as opaque `0xFFRRGGBB`).
+pub fn parse_hex_argb(raw: str) -> Option<u32> {
+    let t: str = raw.trim()
+    let body: str = strip_hex_prefix(t)
+    let n: u64 = body.len()
+    if n == 8u64 {
+        parse_hex_digits(body)
+    } else if n == 6u64 {
+        match parse_hex_digits(body) {
+            .Some(rgb) => .Some(0xFF00_0000u32 | rgb),
+            .None => .None,
+        }
+    } else {
+        .None
+    }
+}
+
+/// Parses a config ARGB color accepting `#AARRGGBB`, `0xAARRGGBB`, or signed/unsigned 32-bit decimal
+/// (matching upstream NightConfig integer `background_color` values such as `1867534416` or `-1`).
+@overflow(wrap)
+pub fn parse_argb_cfg(raw: str, fallback: u32) -> u32 {
+    let t: str = raw.trim()
+    if t.len() == 0u64 {
+        return fallback
+    }
+    if t.starts_with("#") || t.starts_with("0x") || t.starts_with("0X") {
+        return parse_hex_argb(t) ?? fallback
+    }
+    let dec: Option<i64> = try {
+        .Some(std.num.parse_i64(t)?)
+    } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+    match dec {
+        .Some(v) => {
+            if v >= -2_147_483_648i64 && v <= 4_294_967_295i64 {
+                i64_low_u32(v)
+            } else {
+                fallback
+            }
+        },
+        .None => parse_hex_argb(t) ?? fallback,
+    }
+}
+
+/// Extracts the low 32 bits of an `i64` (two's-complement for negative values).
+@budget(max_heap_allocs: 0)
+pub fn i64_low_u32(v: i64) -> u32 {
+    if v >= 0i64 {
+        (v.to_u64() & 0xFFFF_FFFFu64).to_u32()
+    } else {
+        let shifted: i64 = (v % 4_294_967_296i64) + 4_294_967_296i64
+        (shifted.to_u64() & 0xFFFF_FFFFu64).to_u32()
+    }
+}
+
+priv fn strip_hex_prefix(t: str) -> str {
+    if t.starts_with("#") {
+        t[1u64..t.len()].clone()
+    } else if t.starts_with("0x") || t.starts_with("0X") {
+        t[2u64..t.len()].clone()
+    } else {
+        t.clone()
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn parse_hex_digits(body: str) -> Option<u32> {
+    let n: u64 = body.len()
+    if n == 0u64 || n > 8u64 {
+        return .None
+    }
+    let acc: u32 = 0u32
+    let i: u64 = 0u64
+    while i < n {
+        let .Some(d) = hex_digit_val(body.byte(i)) else { return .None }
+        acc = (acc << 4u32) | d
+        i += 1u64
+    }
+    .Some(acc)
+}
+
+/// Appends `v` as decimal with at least `width` characters, left-padded with `pad`.
+pub fn push_padded_u64(mut out: std.bytes.Bytes, v: u64, width: u64, pad: u8) {
+    let digits: [u8; 20] = [0u8; 20]
+    let count: u64 = 0u64
+    let cur: u64 = v
+    if cur == 0u64 {
+        digits[0u64] = '0'
+        count = 1u64
+    } else {
+        while cur > 0u64 && count < 20u64 {
+            digits[count] = (48u64 + (cur % 10u64)).to_u8()
+            cur = cur / 10u64
+            count += 1u64
+        }
+    }
+    let p: u64 = count
+    while p < width {
+        out.push_byte(pad)
+        p += 1u64
+    }
+    while count > 0u64 {
+        count -= 1u64
+        out.push_byte(digits[count])
+    }
+}
+
+/// Formats `v` as decimal left-padded with `pad` to at least `width` bytes.
+pub fn format_padded_u64(v: u64, width: u64, pad: u8) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(if width > 20u64 { width } else { 20u64 })
+    push_padded_u64(mut out, v, width, pad)
+    bytes_to_str_lossless(out)
+}
+
+/// Formats a signed `i64` with a leading space for non-negative values and minimum width `2`
+/// (matching Java `String.format("% 2d", v)`).
+pub fn format_space_signed_i64(v: i64) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(12u64)
+    if v < 0i64 {
+        out.push_i64(v)
+    } else {
+        out.push_byte(' ')
+        out.push_u64(v.to_u64())
+    }
+    bytes_to_str_lossless(out)
+}
+
+/// Formats a finite `f64` with `decimals` (`0..=6`) fixed fractional digits.
+/// Non-finite inputs return `"0"` (or `"0.000"` etc.); `-0.0` normalizes to `"0.0"`.
+pub fn format_f64_fixed(val: f64, decimals: u32) -> str {
+    let d: u32 = if decimals > 6u32 { 6u32 } else { decimals }
+    let scale_u: u64 = match d {
+        0u32 => 1u64,
+        1u32 => 10u64,
+        2u32 => 100u64,
+        3u32 => 1_000u64,
+        4u32 => 10_000u64,
+        5u32 => 100_000u64,
+        _ => 1_000_000u64,
+    }
+    let safe: f64 = if std.f64.is_finite(val) { val } else { 0.0f64 }
+    let neg: bool = safe < 0.0f64
+    let mag: f64 = std.f64.abs(safe)
+    let max_mag: f64 = 1_000_000_000_000.0f64
+    let clamped: f64 = if mag > max_mag { max_mag } else { mag }
+    let scaled: u64 = std.f64.floor(clamped * scale_u.to_f64() + 0.5f64).to_u64()
+    let whole: u64 = scaled / scale_u
+    let frac: u64 = scaled % scale_u
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(24u64)
+    if neg && scaled > 0u64 {
+        out.push_byte('-')
+    }
+    out.push_u64(whole)
+    if d > 0u32 {
+        out.push_byte('.')
+        push_padded_u64(mut out, frac, d.to_u64(), '0')
+    }
+    bytes_to_str_lossless(out)
+}
+
+/// Capitalizes the first ASCII byte of `s` (matching `StringUtils.capitalize`).
+pub fn capitalize_ascii(s: str) -> str {
+    if s.len() == 0u64 {
+        return ""
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
+    out.push_byte(ascii_upper(s.byte(0u64)))
+    let i: u64 = 1u64
+    while i < s.len() {
+        out.push_byte(s.byte(i))
+        i += 1u64
+    }
+    bytes_to_str_lossless(out)
+}
+
+/// Replaces `'_'` with `' '` and capitalizes the first ASCII byte (matching upstream `EditModulesScreen`).
+pub fn humanize_id(id: str) -> str {
+    if id.len() == 0u64 {
+        return ""
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(id.len())
+    let i: u64 = 0u64
+    while i < id.len() {
+        let b: u8 = id.byte(i)
+        let ch: u8 = if b == '_' { ' ' } else { b }
+        if i == 0u64 {
+            out.push_byte(ascii_upper(ch))
+        } else {
+            out.push_byte(ch)
+        }
+        i += 1u64
+    }
+    bytes_to_str_lossless(out)
+}
+
+/// Converts a `Bytes` buffer known to hold valid UTF-8 into a `str`, returning `""` on malformed bytes.
+pub fn bytes_to_str_lossless(b: std.bytes.Bytes) -> str {
+    try {
+        b.to_str()?
+    } catch {
+        std.Malformed { .. } => "",
+    }
+}
+
+/// Wraps `text` on ASCII spaces into lines of at most `max_chars` bytes (UTF-8 safe).
+pub fn wrap_tooltip_text(text: str, max_chars: u64) -> Vec<str> {
+    let lines: Vec<str> = Vec.new<str>()
+    let limit: u64 = if max_chars < 12u64 { 12u64 } else { max_chars }
+    let words: Vec<str> = text.split(" ")
+    let cur: str = ""
+    let i: u64 = 0u64
+    while i < words.len() {
+        let w: str = words[i].trim()
+        if w.len() > 0u64 {
+            if cur.len() == 0u64 {
+                cur = w
+            } else if cur.len() + 1u64 + w.len() <= limit {
+                cur.push(" ")
+                cur.push(w)
+            } else {
+                lines.push(cur)
+                cur = w
+            }
+        }
+        i += 1u64
+    }
+    if cur.len() > 0u64 {
+        lines.push(cur)
+    }
+    lines
+}
+
+/// Parses a boolean config string (`true`/`1`/`yes`/`on` vs `false`/`0`/`no`/`off`).
+pub fn parse_bool_cfg(raw: str, fallback: bool) -> bool {
+    let t: str = raw.trim()
+    if ascii_eq_ignore_case(t, "true") || t == "1" || ascii_eq_ignore_case(t, "yes") || ascii_eq_ignore_case(t, "on") {
+        true
+    } else if ascii_eq_ignore_case(t, "false") || t == "0" || ascii_eq_ignore_case(t, "no") || ascii_eq_ignore_case(t, "off") {
+        false
+    } else {
+        fallback
+    }
+}
+
+/// Formats a boolean as `"true"` or `"false"`.
+pub fn format_bool_cfg(v: bool) -> str {
+    if v { "true" } else { "false" }
+}
+
+/// Parses a finite `f64` config string clamped to `[lo, hi]`, returning `fallback` on error.
+pub fn parse_f64_cfg(raw: str, lo: f64, hi: f64, fallback: f64) -> f64 {
+    let t: str = raw.trim()
+    if t.len() == 0u64 {
+        return fallback
+    }
+    let parsed: Option<f64> = try {
+        .Some(std.num.parse_f64(t)?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+    match parsed {
+        .Some(v) => clamp_f64_finite(v, lo, hi, fallback),
+        .None => fallback,
+    }
+}
+
+/// Reads a host-published boolean config flag (such as `hud.hidden` or `ui.mc_pause_screen`).
+pub fn read_host_flag(key: str) -> bool needs { marrow.Core } {
+    parse_bool_cfg(marrow.Core.cfg_get_str(key, "0"), false)
+}
+
+/// Looks up a translation key in Marrow's mounted `.clot` localization table, falling back to `fallback`.
+pub fn localize_or(key: str, fallback: str) -> str needs { marrow.Assets } {
+    let kh: u64 = prim.id_hash_full(key)
+    let buf: [u8; 512] = [0u8; 512]
+    let total: u32 = marrow.Assets.localize(kh, mut buf)
+    if total == 0u32 || total.to_u64() > buf.len() {
+        return fallback.clone()
+    }
+    let slice: [u8] = buf[0u64..total.to_u64()]
+    let decoded: Option<str> = try {
+        .Some(std.text.from_utf8_slice(slice)?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+    match decoded {
+        .Some(s) => if s.len() > 0u64 && s != key { s } else { fallback.clone() },
+        .None => fallback.clone(),
+    }
+}
+
+/// FNV-1a 64-bit hash helper for deterministic module cache keys.
+@overflow(wrap)
+@budget(max_heap_allocs: 0)
+pub fn fnv_mix_u64(h: u64, v: u64) -> u64 {
+    let x: u64 = h ^ v
+    x * 0x0000_0100_0000_01B3u64
+}
+
+/// FNV-1a 64-bit hash helper for mixing a UTF-8 string into a cache key.
+@overflow(wrap)
+@budget(max_heap_allocs: 0)
+pub fn fnv_mix_str(h: u64, s: str) -> u64 {
+    let x: u64 = fnv_mix_u64(h, s.len())
+    let i: u64 = 0u64
+    while i < s.len() {
+        x = (x ^ s.byte(i).to_u64()) * 0x0000_0100_0000_01B3u64
+        i += 1u64
+    }
+    x
+}
+
+/// FNV-1a 64-bit offset basis.
+pub const FNV_OFFSET_BASIS: u64 = 0xCBF2_9CE4_8422_2325u64

@@ -1,0 +1,1078 @@
+namespace betterf3
+
+// Fail-closed, bounded configuration persistence for `config/betterf3.bcfg`
+// (via `marrow.Save.cfg_get` / `cfg_set`) plus upstream `betterf3.json`
+// module-list and full-document JSON codec (including legacy `modules` +
+// `modules_left_order` / `modules_right_order` migration).
+
+/// `.bcfg` key for `general.disable_mod`.
+pub const CFG_DISABLE_MOD: str = "general.disable_mod"
+/// `.bcfg` key for `general.auto_start`.
+pub const CFG_AUTO_START: str = "general.auto_start"
+/// `.bcfg` key for `general.space_modules`.
+pub const CFG_SPACE_MODULES: str = "general.space_modules"
+/// `.bcfg` key for `general.shadow_text`.
+pub const CFG_SHADOW_TEXT: str = "general.shadow_text"
+/// `.bcfg` key for `general.animations`.
+pub const CFG_ANIMATIONS: str = "general.animations"
+/// `.bcfg` key for `general.animationSpeed`.
+pub const CFG_ANIMATION_SPEED: str = "general.animationSpeed"
+/// `.bcfg` key for `general.fontScale`.
+pub const CFG_FONT_SCALE: str = "general.fontScale"
+/// `.bcfg` key for `general.background_color`.
+pub const CFG_BACKGROUND_COLOR: str = "general.background_color"
+/// `.bcfg` key for `general.hide_debug_crosshair`.
+pub const CFG_HIDE_DEBUG_CROSSHAIR: str = "general.hide_debug_crosshair"
+/// `.bcfg` key for `general.hide_sidebar`.
+pub const CFG_HIDE_SIDEBAR: str = "general.hide_sidebar"
+/// `.bcfg` key for `general.hide_bossbar`.
+pub const CFG_HIDE_BOSSBAR: str = "general.hide_bossbar"
+/// `.bcfg` key for `general.always_show_profiler`.
+pub const CFG_ALWAYS_SHOW_PROFILER: str = "general.always_show_profiler"
+/// `.bcfg` key for `general.always_show_tps`.
+pub const CFG_ALWAYS_SHOW_TPS: str = "general.always_show_tps"
+/// `.bcfg` key for `general.always_show_ping`.
+pub const CFG_ALWAYS_SHOW_PING: str = "general.always_show_ping"
+/// `.bcfg` key for `general.performance_optimizations`.
+pub const CFG_PERF_OPT: str = "general.performance_optimizations"
+/// `.bcfg` key storing the ordered left-column module JSON array.
+pub const CFG_MODULES_LEFT: str = "modules_left"
+/// `.bcfg` key storing the ordered right-column module JSON array.
+pub const CFG_MODULES_RIGHT: str = "modules_right"
+
+priv const JSON_MAX_DEPTH: u32 = 16u32
+priv const JSON_MAX_STR_BYTES: u64 = 1024u64
+priv const JSON_MAX_FIELDS: u64 = 128u64
+
+/// Loads and sanitizes BetterF3 configuration from `config/betterf3.bcfg`.
+/// Missing or corrupt values fail closed to upstream defaults without trapping.
+pub fn load_config() -> Config needs { marrow.Save } {
+    let d: GeneralOptions = GeneralOptions.defaults()
+    let g: GeneralOptions = GeneralOptions {
+        disable_mod: parse_bool_cfg(marrow.Save.cfg_get(CFG_DISABLE_MOD, "false"), d.disable_mod)
+        auto_start: parse_bool_cfg(marrow.Save.cfg_get(CFG_AUTO_START, "false"), d.auto_start)
+        space_modules: parse_bool_cfg(marrow.Save.cfg_get(CFG_SPACE_MODULES, "false"), d.space_modules)
+        shadow_text: parse_bool_cfg(marrow.Save.cfg_get(CFG_SHADOW_TEXT, "true"), d.shadow_text)
+        animations: parse_bool_cfg(marrow.Save.cfg_get(CFG_ANIMATIONS, "true"), d.animations)
+        animation_speed: parse_f64_cfg(marrow.Save.cfg_get(CFG_ANIMATION_SPEED, "1.00"), MIN_ANIMATION_SPEED, MAX_ANIMATION_SPEED, d.animation_speed)
+        font_scale: parse_f64_cfg(marrow.Save.cfg_get(CFG_FONT_SCALE, "1.00"), MIN_FONT_SCALE, MAX_FONT_SCALE, d.font_scale)
+        background_color: parse_argb_cfg(marrow.Save.cfg_get(CFG_BACKGROUND_COLOR, "#6F505050"), d.background_color)
+        hide_debug_crosshair: parse_bool_cfg(marrow.Save.cfg_get(CFG_HIDE_DEBUG_CROSSHAIR, "false"), d.hide_debug_crosshair)
+        hide_sidebar: parse_bool_cfg(marrow.Save.cfg_get(CFG_HIDE_SIDEBAR, "true"), d.hide_sidebar)
+        hide_bossbar: parse_bool_cfg(marrow.Save.cfg_get(CFG_HIDE_BOSSBAR, "true"), d.hide_bossbar)
+        always_show_profiler: parse_bool_cfg(marrow.Save.cfg_get(CFG_ALWAYS_SHOW_PROFILER, "false"), d.always_show_profiler)
+        always_show_tps: parse_bool_cfg(marrow.Save.cfg_get(CFG_ALWAYS_SHOW_TPS, "false"), d.always_show_tps)
+        always_show_ping: parse_bool_cfg(marrow.Save.cfg_get(CFG_ALWAYS_SHOW_PING, "false"), d.always_show_ping)
+        performance_optimizations: parse_bool_cfg(marrow.Save.cfg_get(CFG_PERF_OPT, "true"), d.performance_optimizations)
+    }
+
+    let raw_left: str = marrow.Save.cfg_get(CFG_MODULES_LEFT, "")
+    let raw_right: str = marrow.Save.cfg_get(CFG_MODULES_RIGHT, "")
+
+    let parsed_left: Option<Vec<ModuleConfig>> = if raw_left.trim().len() > 0u64 {
+        decode_modules_json(raw_left)
+    } else {
+        .None
+    }
+    let parsed_right: Option<Vec<ModuleConfig>> = if raw_right.trim().len() > 0u64 {
+        decode_modules_json(raw_right)
+    } else {
+        .None
+    }
+
+    let left: Vec<ModuleConfig> = match parsed_left {
+        .Some(v) => v,
+        .None => default_modules_left(),
+    }
+    let right: Vec<ModuleConfig> = match parsed_right {
+        .Some(v) => v,
+        .None => default_modules_right(),
+    }
+    // Match upstream ModConfigFile: if both columns are empty, keep defaults.
+    if left.len() == 0u64 && right.len() == 0u64 {
+        left = default_modules_left()
+        right = default_modules_right()
+    }
+
+    let cfg: Config = Config {
+        general: g
+        modules_left: left
+        modules_right: right
+    }
+    cfg.sanitize()
+    cfg
+}
+
+/// Persists a sanitized `Config` to `config/betterf3.bcfg` via `marrow.Save.cfg_set`.
+/// Never writes session-only UI state (such as the active screen).
+pub fn save_config(cfg: Config) needs { marrow.Save } {
+    let s: Config = cfg.clone()
+    s.sanitize()
+    let g: GeneralOptions = s.general
+    marrow.Save.cfg_set(CFG_DISABLE_MOD, format_bool_cfg(g.disable_mod))
+    marrow.Save.cfg_set(CFG_AUTO_START, format_bool_cfg(g.auto_start))
+    marrow.Save.cfg_set(CFG_SPACE_MODULES, format_bool_cfg(g.space_modules))
+    marrow.Save.cfg_set(CFG_SHADOW_TEXT, format_bool_cfg(g.shadow_text))
+    marrow.Save.cfg_set(CFG_ANIMATIONS, format_bool_cfg(g.animations))
+    marrow.Save.cfg_set(CFG_ANIMATION_SPEED, format_f64_fixed(g.animation_speed, 2u32))
+    marrow.Save.cfg_set(CFG_FONT_SCALE, format_f64_fixed(g.font_scale, 2u32))
+    marrow.Save.cfg_set(CFG_BACKGROUND_COLOR, format_hex_argb(g.background_color))
+    marrow.Save.cfg_set(CFG_HIDE_DEBUG_CROSSHAIR, format_bool_cfg(g.hide_debug_crosshair))
+    marrow.Save.cfg_set(CFG_HIDE_SIDEBAR, format_bool_cfg(g.hide_sidebar))
+    marrow.Save.cfg_set(CFG_HIDE_BOSSBAR, format_bool_cfg(g.hide_bossbar))
+    marrow.Save.cfg_set(CFG_ALWAYS_SHOW_PROFILER, format_bool_cfg(g.always_show_profiler))
+    marrow.Save.cfg_set(CFG_ALWAYS_SHOW_TPS, format_bool_cfg(g.always_show_tps))
+    marrow.Save.cfg_set(CFG_ALWAYS_SHOW_PING, format_bool_cfg(g.always_show_ping))
+    marrow.Save.cfg_set(CFG_PERF_OPT, format_bool_cfg(g.performance_optimizations))
+    marrow.Save.cfg_set(CFG_MODULES_LEFT, encode_modules_json(s.modules_left.view_of()))
+    marrow.Save.cfg_set(CFG_MODULES_RIGHT, encode_modules_json(s.modules_right.view_of()))
+}
+
+/// Encodes an ordered list of `ModuleConfig` into a compact single-line JSON array
+/// using upstream `ModConfigFile` field names.
+pub fn encode_modules_json(mods: [ModuleConfig]) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(mods.len() * 192u64 + 4u64)
+    out.push_byte('[')
+    let limit: u64 = if mods.len() > MAX_MODULES_PER_SIDE { MAX_MODULES_PER_SIDE } else { mods.len() }
+    let i: u64 = 0u64
+    while i < limit {
+        if i > 0u64 {
+            out.push_byte(',')
+        }
+        push_module_json(mut out, mods[i])
+        i += 1u64
+    }
+    out.push_byte(']')
+    bytes_to_str_lossless(out)
+}
+
+/// Encodes a complete `Config` as an upstream-compatible `betterf3.json` document.
+pub fn encode_config_json(cfg: Config) -> str {
+    let s: Config = cfg.clone()
+    s.sanitize()
+    let g: GeneralOptions = s.general
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096u64)
+    out.push_str("{\"general\":{")
+    push_kv_bool(mut out, "disable_mod", g.disable_mod, false)
+    push_kv_bool(mut out, "auto_start", g.auto_start, true)
+    push_kv_bool(mut out, "space_modules", g.space_modules, true)
+    push_kv_bool(mut out, "shadow_text", g.shadow_text, true)
+    push_kv_bool(mut out, "animations", g.animations, true)
+    out.push_str(",\"animationSpeed\":")
+    out.push_str(format_f64_fixed(g.animation_speed, 2u32))
+    out.push_str(",\"fontScale\":")
+    out.push_str(format_f64_fixed(g.font_scale, 2u32))
+    out.push_str(",\"background_color\":")
+    out.push_u64(g.background_color.to_u64())
+    push_kv_bool(mut out, "hide_debug_crosshair", g.hide_debug_crosshair, true)
+    push_kv_bool(mut out, "hide_sidebar", g.hide_sidebar, true)
+    push_kv_bool(mut out, "hide_bossbar", g.hide_bossbar, true)
+    push_kv_bool(mut out, "always_show_profiler", g.always_show_profiler, true)
+    push_kv_bool(mut out, "always_show_tps", g.always_show_tps, true)
+    push_kv_bool(mut out, "always_show_ping", g.always_show_ping, true)
+    push_kv_bool(mut out, "performance_optimizations", g.performance_optimizations, true)
+    out.push_str("},\"modules_left\":")
+    out.push_str(encode_modules_json(s.modules_left.view_of()))
+    out.push_str(",\"modules_right\":")
+    out.push_str(encode_modules_json(s.modules_right.view_of()))
+    out.push_byte('}')
+    bytes_to_str_lossless(out)
+}
+
+priv fn push_kv_bool(mut out: std.bytes.Bytes, key: str, val: bool, comma: bool) {
+    if comma { out.push_byte(',') }
+    push_json_str(mut out, key)
+    out.push_byte(':')
+    out.push_str(if val { "true" } else { "false" })
+}
+
+priv fn push_kv_u32(mut out: std.bytes.Bytes, key: str, val: u32) {
+    out.push_byte(',')
+    push_json_str(mut out, key)
+    out.push_byte(':')
+    out.push_u64(val.to_u64())
+}
+
+priv fn push_module_json(mut out: std.bytes.Bytes, m: ModuleConfig) {
+    out.push_str("{\"name\":")
+    push_json_str(mut out, m.kind.id())
+    push_kv_u32(mut out, "name_color", mask_rgb(m.name_color))
+    push_kv_u32(mut out, "value_color", mask_rgb(m.value_color))
+    match m.kind {
+        .Coords => {
+            push_kv_u32(mut out, "color_x", mask_rgb(m.color_a))
+            push_kv_u32(mut out, "color_y", mask_rgb(m.color_b))
+            push_kv_u32(mut out, "color_z", mask_rgb(m.color_c))
+        },
+        .Fps => {
+            push_kv_u32(mut out, "color_high", mask_rgb(m.color_a))
+            push_kv_u32(mut out, "color_med", mask_rgb(m.color_b))
+            push_kv_u32(mut out, "color_low", mask_rgb(m.color_c))
+        },
+        .Chunks => {
+            push_kv_u32(mut out, "chunks_enabled_color", mask_rgb(m.color_a))
+            push_kv_u32(mut out, "chunks_disabled_color", mask_rgb(m.color_b))
+            push_kv_u32(mut out, "total_chunks_color", mask_rgb(m.color_c))
+        },
+        .Entity => {
+            push_kv_u32(mut out, "total_entities_color", mask_rgb(m.color_a))
+        },
+        .Help => {
+            push_kv_u32(mut out, "enabled_color", mask_rgb(m.color_a))
+            push_kv_u32(mut out, "disabled_color", mask_rgb(m.color_b))
+        },
+        .Sound => {
+            push_kv_u32(mut out, "maximum_color", mask_rgb(m.color_a))
+        },
+        .Empty => {
+            push_kv_u32(mut out, "empty_lines", clamp_u32(m.empty_lines, MIN_EMPTY_LINES, MAX_EMPTY_LINES))
+        },
+        .System => {
+            push_kv_bool(mut out, "memory_color_toggle", m.memory_color_toggle, true)
+            out.push_str(",\"time_format\":")
+            let tf: str = if is_valid_time_format(m.time_format) { m.time_format.clone() } else { DEFAULT_TIME_FORMAT }
+            push_json_str(mut out, tf)
+        },
+        _ => {},
+    }
+    push_kv_bool(mut out, "enabled", m.enabled, true)
+    out.push_str(",\"lines\":{")
+    let lc: u32 = m.kind.line_count()
+    let li: u32 = 0u32
+    while li < lc {
+        push_kv_bool(mut out, m.kind.line_id(li), m.is_line_enabled(li), li > 0u32)
+        li += 1u32
+    }
+    out.push_str("}}")
+}
+
+priv fn push_json_str(mut out: std.bytes.Bytes, s: str) {
+    out.push_byte('"')
+    let i: u64 = 0u64
+    while i < s.len() {
+        let c: u8 = s.byte(i)
+        if c == '"' {
+            out.push_str("\\\"")
+        } else if c == '\\' {
+            out.push_str("\\\\")
+        } else if c == '\n' {
+            out.push_str("\\n")
+        } else if c == '\r' {
+            out.push_str("\\r")
+        } else if c == '\t' {
+            out.push_str("\\t")
+        } else if c < 0x20u8 {
+            out.push_str("\\u00")
+            out.push_byte(hex_digit_upper((c >> 4u8).to_u32()))
+            out.push_byte(hex_digit_upper((c & 0xFu8).to_u32()))
+        } else {
+            out.push_byte(c)
+        }
+        i += 1u64
+    }
+    out.push_byte('"')
+}
+
+// --- Strict, bounded, fail-closed JSON parser ---
+
+priv struct JCursor {
+    priv pos: u64
+}
+
+priv struct RawLineKv {
+    priv key: str
+    priv val: bool
+}
+
+priv struct RawModuleObj {
+    priv has_name: bool
+    priv name: str
+    priv enabled: Option<bool>
+    priv name_color: Option<u32>
+    priv value_color: Option<u32>
+    priv color_x: Option<u32>
+    priv color_y: Option<u32>
+    priv color_z: Option<u32>
+    priv color_high: Option<u32>
+    priv color_med: Option<u32>
+    priv color_low: Option<u32>
+    priv chunks_enabled_color: Option<u32>
+    priv chunks_disabled_color: Option<u32>
+    priv total_chunks_color: Option<u32>
+    priv total_entities_color: Option<u32>
+    priv enabled_color: Option<u32>
+    priv disabled_color: Option<u32>
+    priv maximum_color: Option<u32>
+    priv empty_lines: Option<i64>
+    priv memory_color_toggle: Option<bool>
+    priv time_format: Option<str>
+    priv lines: Vec<RawLineKv>
+}
+
+priv fn RawModuleObj.new() -> RawModuleObj {
+    RawModuleObj {
+        has_name: false
+        name: ""
+        enabled: .None
+        name_color: .None
+        value_color: .None
+        color_x: .None
+        color_y: .None
+        color_z: .None
+        color_high: .None
+        color_med: .None
+        color_low: .None
+        chunks_enabled_color: .None
+        chunks_disabled_color: .None
+        total_chunks_color: .None
+        total_entities_color: .None
+        enabled_color: .None
+        disabled_color: .None
+        maximum_color: .None
+        empty_lines: .None
+        memory_color_toggle: .None
+        time_format: .None
+        lines: Vec.new<RawLineKv>()
+    }
+}
+
+priv fn apply_raw_module(raw: RawModuleObj, mut m: ModuleConfig) {
+    if raw.enabled is .Some(v) { m.enabled = v }
+    if raw.name_color is .Some(v) { m.name_color = mask_rgb(v) }
+    if raw.value_color is .Some(v) { m.value_color = mask_rgb(v) }
+    match m.kind {
+        .Coords => {
+            if raw.color_x is .Some(v) { m.color_a = mask_rgb(v) }
+            if raw.color_y is .Some(v) { m.color_b = mask_rgb(v) }
+            if raw.color_z is .Some(v) { m.color_c = mask_rgb(v) }
+        },
+        .Fps => {
+            if raw.color_high is .Some(v) { m.color_a = mask_rgb(v) }
+            if raw.color_med is .Some(v) { m.color_b = mask_rgb(v) }
+            if raw.color_low is .Some(v) { m.color_c = mask_rgb(v) }
+        },
+        .Chunks => {
+            if raw.chunks_enabled_color is .Some(v) { m.color_a = mask_rgb(v) }
+            if raw.chunks_disabled_color is .Some(v) { m.color_b = mask_rgb(v) }
+            if raw.total_chunks_color is .Some(v) { m.color_c = mask_rgb(v) }
+        },
+        .Entity => {
+            if raw.total_entities_color is .Some(v) { m.color_a = mask_rgb(v) }
+        },
+        .Help => {
+            if raw.enabled_color is .Some(v) { m.color_a = mask_rgb(v) }
+            if raw.disabled_color is .Some(v) { m.color_b = mask_rgb(v) }
+        },
+        .Sound => {
+            if raw.maximum_color is .Some(v) { m.color_a = mask_rgb(v) }
+        },
+        .Empty => {
+            if raw.empty_lines is .Some(v) {
+                if v < MIN_EMPTY_LINES.to_i64() {
+                    m.empty_lines = MIN_EMPTY_LINES
+                } else if v > MAX_EMPTY_LINES.to_i64() {
+                    m.empty_lines = MAX_EMPTY_LINES
+                } else {
+                    m.empty_lines = v.to_u32()
+                }
+            }
+        },
+        .System => {
+            if raw.memory_color_toggle is .Some(v) { m.memory_color_toggle = v }
+            if raw.time_format is .Some(v) {
+                if is_valid_time_format(v) {
+                    m.time_format = v.clone()
+                } else {
+                    m.time_format = DEFAULT_TIME_FORMAT
+                }
+            }
+        },
+        _ => {},
+    }
+    let i: u64 = 0u64
+    while i < raw.lines.len() {
+        if m.kind.find_line(raw.lines[i].key) is .Some(idx) {
+            m.set_line_enabled(idx, raw.lines[i].val)
+        }
+        i += 1u64
+    }
+    m.sanitize()
+}
+
+/// Decodes a JSON array of module objects produced by `encode_modules_json` (or upstream `modules_left`/`modules_right`).
+/// Returns `.None` on malformed, truncated, deeply nested, or oversized input.
+/// Unknown module names fall back to `EmptyModule`, matching upstream `ModConfigFile.loadModule`.
+pub fn decode_modules_json(src: str) -> Option<Vec<ModuleConfig>> {
+    if src.len() == 0u64 || src.len() > MAX_CONFIG_JSON_BYTES {
+        return .None
+    }
+    let cur: JCursor = JCursor { pos: 0u64 }
+    let .Some(list) = j_parse_module_array(src, mut cur, 0u32) else { return .None }
+    j_skip_ws(src, mut cur)
+    if cur.pos != src.len() {
+        return .None
+    }
+    .Some(list)
+}
+
+/// Decodes a full upstream-compatible `betterf3.json` document (supporting both modern
+/// `modules_left`/`modules_right` and legacy `modules` + `general.modules_*_order`).
+/// Returns `.None` on malformed, truncated, deeply nested, or oversized input.
+pub fn decode_config_json(src: str) -> Option<Config> {
+    if src.len() == 0u64 || src.len() > MAX_CONFIG_JSON_BYTES {
+        return .None
+    }
+    let cur: JCursor = JCursor { pos: 0u64 }
+    if !j_expect(src, mut cur, '{') {
+        return .None
+    }
+    let cfg: Config = Config.defaults()
+    let modern_left: Vec<ModuleConfig> = Vec.new<ModuleConfig>()
+    let modern_right: Vec<ModuleConfig> = Vec.new<ModuleConfig>()
+    let has_modern: bool = false
+    let has_legacy: bool = false
+    let legacy_mods: Vec<ModuleConfig> = Vec.new<ModuleConfig>()
+    let all_k: Vec<ModuleKind> = all_module_kinds()
+    let ki: u64 = 0u64
+    while ki < all_k.len() {
+        legacy_mods.push(ModuleConfig.defaults(all_k[ki]))
+        ki += 1u64
+    }
+    let legacy_left_order: Vec<str> = Vec.new<str>()
+    let legacy_right_order: Vec<str> = Vec.new<str>()
+
+    j_skip_ws(src, mut cur)
+    if !j_eat(src, mut cur, '}') {
+        let fields: u64 = 0u64
+        while true {
+            if fields >= JSON_MAX_FIELDS { return .None }
+            fields += 1u64
+            let .Some(key) = j_parse_string(src, mut cur) else { return .None }
+            if !j_expect(src, mut cur, ':') { return .None }
+            if key == "general" {
+                if !j_parse_general(src, mut cur, mut cfg.general, mut legacy_left_order, mut legacy_right_order, 1u32) {
+                    return .None
+                }
+            } else if key == "modules_left" {
+                let .Some(ml) = j_parse_module_array(src, mut cur, 1u32) else { return .None }
+                modern_left = ml
+                has_modern = true
+            } else if key == "modules_right" {
+                let .Some(mr) = j_parse_module_array(src, mut cur, 1u32) else { return .None }
+                modern_right = mr
+                has_modern = true
+            } else if key == "modules" {
+                if !j_parse_legacy_modules(src, mut cur, mut legacy_mods, 1u32) {
+                    return .None
+                }
+                has_legacy = true
+            } else {
+                if !j_skip_value(src, mut cur, 1u32) { return .None }
+            }
+            j_skip_ws(src, mut cur)
+            if j_eat(src, mut cur, ',') {
+                continue
+            }
+            if j_eat(src, mut cur, '}') {
+                break
+            }
+            return .None
+        }
+    }
+    j_skip_ws(src, mut cur)
+    if cur.pos != src.len() {
+        return .None
+    }
+
+    if has_legacy {
+        // Apply legacy per-id settings onto default lists or explicit order lists.
+        if legacy_left_order.len() > 0u64 {
+            let nl: Vec<ModuleConfig> = resolve_legacy_order(legacy_left_order.view_of(), legacy_mods.view_of())
+            if nl.len() > 0u64 { cfg.modules_left = nl }
+        } else {
+            apply_legacy_onto(mut cfg.modules_left, legacy_mods.view_of())
+        }
+        if legacy_right_order.len() > 0u64 {
+            let nr: Vec<ModuleConfig> = resolve_legacy_order(legacy_right_order.view_of(), legacy_mods.view_of())
+            if nr.len() > 0u64 { cfg.modules_right = nr }
+        } else {
+            apply_legacy_onto(mut cfg.modules_right, legacy_mods.view_of())
+        }
+    } else if has_modern && (modern_left.len() > 0u64 || modern_right.len() > 0u64) {
+        cfg.modules_left = modern_left
+        cfg.modules_right = modern_right
+    }
+    cfg.sanitize()
+    .Some(cfg)
+}
+
+priv fn find_legacy_mod(table: [ModuleConfig], kind: ModuleKind) -> ModuleConfig {
+    let i: u64 = 0u64
+    while i < table.len() {
+        if table[i].kind == kind {
+            return table[i].clone()
+        }
+        i += 1u64
+    }
+    ModuleConfig.defaults(kind)
+}
+
+priv fn resolve_legacy_order(order: [str], table: [ModuleConfig]) -> Vec<ModuleConfig> {
+    let out: Vec<ModuleConfig> = Vec.new<ModuleConfig>()
+    let i: u64 = 0u64
+    while i < order.len() && out.len() < MAX_MODULES_PER_SIDE {
+        if ModuleKind.from_id(order[i]) is .Some(k) {
+            out.push(find_legacy_mod(table, k))
+        }
+        i += 1u64
+    }
+    out
+}
+
+priv fn apply_legacy_onto(mut target: Vec<ModuleConfig>, table: [ModuleConfig]) {
+    let i: u64 = 0u64
+    while i < target.len() {
+        let k: ModuleKind = target[i].kind
+        let updated: ModuleConfig = find_legacy_mod(table, k)
+        target[i] = updated
+        i += 1u64
+    }
+}
+
+priv fn j_parse_legacy_modules(src: str, mut cur: JCursor, mut table: Vec<ModuleConfig>, depth: u32) -> bool {
+    if depth > JSON_MAX_DEPTH { return false }
+    if j_eat_null(src, mut cur) { return true }
+    if !j_expect(src, mut cur, '{') { return false }
+    j_skip_ws(src, mut cur)
+    if j_eat(src, mut cur, '}') { return true }
+    let fields: u64 = 0u64
+    while true {
+        if fields >= JSON_MAX_FIELDS { return false }
+        fields += 1u64
+        let .Some(key) = j_parse_string(src, mut cur) else { return false }
+        if !j_expect(src, mut cur, ':') { return false }
+        let .Some(raw) = j_parse_raw_module(src, mut cur, depth + 1u32) else { return false }
+        if ModuleKind.from_id(key) is .Some(k) {
+            let idx: u64 = k.tag().to_u64()
+            if idx < table.len() {
+                let m: ModuleConfig = table[idx].clone()
+                apply_raw_module(raw, mut m)
+                table[idx] = m
+            }
+        }
+        j_skip_ws(src, mut cur)
+        if j_eat(src, mut cur, ',') { continue }
+        if j_eat(src, mut cur, '}') { return true }
+        return false
+    }
+    false
+}
+
+priv fn j_parse_general(
+    src: str,
+    mut cur: JCursor,
+    mut g: GeneralOptions,
+    mut left_order: Vec<str>,
+    mut right_order: Vec<str>,
+    depth: u32,
+) -> bool {
+    if depth > JSON_MAX_DEPTH { return false }
+    if j_eat_null(src, mut cur) { return true }
+    if !j_expect(src, mut cur, '{') { return false }
+    j_skip_ws(src, mut cur)
+    if j_eat(src, mut cur, '}') { return true }
+    let fields: u64 = 0u64
+    while true {
+        if fields >= JSON_MAX_FIELDS { return false }
+        fields += 1u64
+        let .Some(key) = j_parse_string(src, mut cur) else { return false }
+        if !j_expect(src, mut cur, ':') { return false }
+        if key == "disable_mod" {
+            let .Some(v) = j_parse_bool(src, mut cur) else { return false }
+            g.disable_mod = v
+        } else if key == "auto_start" {
+            let .Some(v) = j_parse_bool(src, mut cur) else { return false }
+            g.auto_start = v
+        } else if key == "space_modules" {
+            let .Some(v) = j_parse_bool(src, mut cur) else { return false }
+            g.space_modules = v
+        } else if key == "shadow_text" {
+            let .Some(v) = j_parse_bool(src, mut cur) else { return false }
+            g.shadow_text = v
+        } else if key == "animations" {
+            let .Some(v) = j_parse_bool(src, mut cur) else { return false }
+            g.animations = v
+        } else if key == "animationSpeed" {
+            let .Some(v) = j_parse_f64(src, mut cur) else { return false }
+            g.animation_speed = clamp_f64_finite(v, MIN_ANIMATION_SPEED, MAX_ANIMATION_SPEED, 1.0f64)
+        } else if key == "fontScale" {
+            let .Some(v) = j_parse_f64(src, mut cur) else { return false }
+            g.font_scale = clamp_f64_finite(v, MIN_FONT_SCALE, MAX_FONT_SCALE, 1.0f64)
+        } else if key == "background_color" {
+            let .Some(v) = j_parse_color_argb(src, mut cur) else { return false }
+            g.background_color = v
+        } else if key == "hide_debug_crosshair" {
+            let .Some(v) = j_parse_bool(src, mut cur) else { return false }
+            g.hide_debug_crosshair = v
+        } else if key == "hide_sidebar" {
+            let .Some(v) = j_parse_bool(src, mut cur) else { return false }
+            g.hide_sidebar = v
+        } else if key == "hide_bossbar" {
+            let .Some(v) = j_parse_bool(src, mut cur) else { return false }
+            g.hide_bossbar = v
+        } else if key == "always_show_profiler" {
+            let .Some(v) = j_parse_bool(src, mut cur) else { return false }
+            g.always_show_profiler = v
+        } else if key == "always_show_tps" {
+            let .Some(v) = j_parse_bool(src, mut cur) else { return false }
+            g.always_show_tps = v
+        } else if key == "always_show_ping" {
+            let .Some(v) = j_parse_bool(src, mut cur) else { return false }
+            g.always_show_ping = v
+        } else if key == "performance_optimizations" {
+            let .Some(v) = j_parse_bool(src, mut cur) else { return false }
+            g.performance_optimizations = v
+        } else if key == "modules_left_order" {
+            let .Some(v) = j_parse_str_array(src, mut cur, depth + 1u32) else { return false }
+            left_order = v
+        } else if key == "modules_right_order" {
+            let .Some(v) = j_parse_str_array(src, mut cur, depth + 1u32) else { return false }
+            right_order = v
+        } else {
+            if !j_skip_value(src, mut cur, depth + 1u32) { return false }
+        }
+        j_skip_ws(src, mut cur)
+        if j_eat(src, mut cur, ',') { continue }
+        if j_eat(src, mut cur, '}') { return true }
+        return false
+    }
+    false
+}
+
+priv fn j_parse_str_array(src: str, mut cur: JCursor, depth: u32) -> Option<Vec<str>> {
+    if depth > JSON_MAX_DEPTH { return .None }
+    if !j_expect(src, mut cur, '[') { return .None }
+    let out: Vec<str> = Vec.new<str>()
+    j_skip_ws(src, mut cur)
+    if j_eat(src, mut cur, ']') { return .Some(out) }
+    while true {
+        let .Some(s) = j_parse_string(src, mut cur) else { return .None }
+        if out.len() < MAX_MODULES_PER_SIDE {
+            out.push(s)
+        }
+        j_skip_ws(src, mut cur)
+        if j_eat(src, mut cur, ',') { continue }
+        if j_eat(src, mut cur, ']') { return .Some(out) }
+        return .None
+    }
+    .None
+}
+
+priv fn j_parse_module_array(src: str, mut cur: JCursor, depth: u32) -> Option<Vec<ModuleConfig>> {
+    if depth > JSON_MAX_DEPTH { return .None }
+    if !j_expect(src, mut cur, '[') { return .None }
+    let out: Vec<ModuleConfig> = Vec.new<ModuleConfig>()
+    j_skip_ws(src, mut cur)
+    if j_eat(src, mut cur, ']') { return .Some(out) }
+    let seen: u64 = 0u64
+    while true {
+        if seen >= MAX_MODULES_PER_SIDE * 2u64 {
+            return .None
+        }
+        seen += 1u64
+        let .Some(raw) = j_parse_raw_module(src, mut cur, depth + 1u32) else { return .None }
+        if raw.has_name && out.len() < MAX_MODULES_PER_SIDE {
+            let kind: ModuleKind = ModuleKind.from_id(raw.name) ?? .Empty
+            let m: ModuleConfig = ModuleConfig.defaults(kind)
+            apply_raw_module(raw, mut m)
+            out.push(m)
+        }
+        j_skip_ws(src, mut cur)
+        if j_eat(src, mut cur, ',') { continue }
+        if j_eat(src, mut cur, ']') { return .Some(out) }
+        return .None
+    }
+    .None
+}
+
+priv fn j_parse_raw_module(src: str, mut cur: JCursor, depth: u32) -> Option<RawModuleObj> {
+    if depth > JSON_MAX_DEPTH { return .None }
+    if !j_expect(src, mut cur, '{') { return .None }
+    let raw: RawModuleObj = RawModuleObj.new()
+    j_skip_ws(src, mut cur)
+    if j_eat(src, mut cur, '}') { return .Some(raw) }
+    let fields: u64 = 0u64
+    while true {
+        if fields >= JSON_MAX_FIELDS { return .None }
+        fields += 1u64
+        let .Some(key) = j_parse_string(src, mut cur) else { return .None }
+        if !j_expect(src, mut cur, ':') { return .None }
+        if key == "name" {
+            let .Some(v) = j_parse_string(src, mut cur) else { return .None }
+            raw.name = v
+            raw.has_name = true
+        } else if key == "enabled" {
+            let .Some(v) = j_parse_bool(src, mut cur) else { return .None }
+            raw.enabled = .Some(v)
+        } else if key == "name_color" {
+            let .Some(v) = j_parse_color_rgb(src, mut cur) else { return .None }
+            raw.name_color = .Some(v)
+        } else if key == "value_color" {
+            let .Some(v) = j_parse_color_rgb(src, mut cur) else { return .None }
+            raw.value_color = .Some(v)
+        } else if key == "color_x" {
+            let .Some(v) = j_parse_color_rgb(src, mut cur) else { return .None }
+            raw.color_x = .Some(v)
+        } else if key == "color_y" {
+            let .Some(v) = j_parse_color_rgb(src, mut cur) else { return .None }
+            raw.color_y = .Some(v)
+        } else if key == "color_z" {
+            let .Some(v) = j_parse_color_rgb(src, mut cur) else { return .None }
+            raw.color_z = .Some(v)
+        } else if key == "color_high" {
+            let .Some(v) = j_parse_color_rgb(src, mut cur) else { return .None }
+            raw.color_high = .Some(v)
+        } else if key == "color_med" {
+            let .Some(v) = j_parse_color_rgb(src, mut cur) else { return .None }
+            raw.color_med = .Some(v)
+        } else if key == "color_low" {
+            let .Some(v) = j_parse_color_rgb(src, mut cur) else { return .None }
+            raw.color_low = .Some(v)
+        } else if key == "chunks_enabled_color" {
+            let .Some(v) = j_parse_color_rgb(src, mut cur) else { return .None }
+            raw.chunks_enabled_color = .Some(v)
+        } else if key == "chunks_disabled_color" {
+            let .Some(v) = j_parse_color_rgb(src, mut cur) else { return .None }
+            raw.chunks_disabled_color = .Some(v)
+        } else if key == "total_chunks_color" {
+            let .Some(v) = j_parse_color_rgb(src, mut cur) else { return .None }
+            raw.total_chunks_color = .Some(v)
+        } else if key == "total_entities_color" {
+            let .Some(v) = j_parse_color_rgb(src, mut cur) else { return .None }
+            raw.total_entities_color = .Some(v)
+        } else if key == "enabled_color" {
+            let .Some(v) = j_parse_color_rgb(src, mut cur) else { return .None }
+            raw.enabled_color = .Some(v)
+        } else if key == "disabled_color" {
+            let .Some(v) = j_parse_color_rgb(src, mut cur) else { return .None }
+            raw.disabled_color = .Some(v)
+        } else if key == "maximum_color" {
+            let .Some(v) = j_parse_color_rgb(src, mut cur) else { return .None }
+            raw.maximum_color = .Some(v)
+        } else if key == "empty_lines" {
+            let .Some(v) = j_parse_i64(src, mut cur) else { return .None }
+            raw.empty_lines = .Some(v)
+        } else if key == "memory_color_toggle" {
+            let .Some(v) = j_parse_bool(src, mut cur) else { return .None }
+            raw.memory_color_toggle = .Some(v)
+        } else if key == "time_format" {
+            let .Some(v) = j_parse_string(src, mut cur) else { return .None }
+            raw.time_format = .Some(v)
+        } else if key == "lines" {
+            if !j_parse_lines_obj(src, mut cur, mut raw.lines, depth + 1u32) {
+                return .None
+            }
+        } else {
+            if !j_skip_value(src, mut cur, depth + 1u32) { return .None }
+        }
+        j_skip_ws(src, mut cur)
+        if j_eat(src, mut cur, ',') { continue }
+        if j_eat(src, mut cur, '}') { return .Some(raw) }
+        return .None
+    }
+    .None
+}
+
+priv fn j_parse_lines_obj(src: str, mut cur: JCursor, mut out: Vec<RawLineKv>, depth: u32) -> bool {
+    if depth > JSON_MAX_DEPTH { return false }
+    if j_eat_null(src, mut cur) { return true }
+    if !j_expect(src, mut cur, '{') { return false }
+    j_skip_ws(src, mut cur)
+    if j_eat(src, mut cur, '}') { return true }
+    let fields: u64 = 0u64
+    while true {
+        if fields >= JSON_MAX_FIELDS { return false }
+        fields += 1u64
+        let .Some(k) = j_parse_string(src, mut cur) else { return false }
+        if !j_expect(src, mut cur, ':') { return false }
+        let .Some(v) = j_parse_bool(src, mut cur) else { return false }
+        out.push(RawLineKv { key: k, val: v })
+        j_skip_ws(src, mut cur)
+        if j_eat(src, mut cur, ',') { continue }
+        if j_eat(src, mut cur, '}') { return true }
+        return false
+    }
+    false
+}
+
+priv fn j_parse_color_rgb(src: str, mut cur: JCursor) -> Option<u32> {
+    j_skip_ws(src, mut cur)
+    if cur.pos < src.len() && src.byte(cur.pos) == '"' {
+        let .Some(s) = j_parse_string(src, mut cur) else { return .None }
+        parse_hex_rgb(s)
+    } else {
+        let .Some(v) = j_parse_i64(src, mut cur) else { return .None }
+        if v < -2_147_483_648i64 || v > 4_294_967_295i64 {
+            return .None
+        }
+        .Some(mask_rgb(i64_low_u32(v)))
+    }
+}
+
+priv fn j_parse_color_argb(src: str, mut cur: JCursor) -> Option<u32> {
+    j_skip_ws(src, mut cur)
+    if cur.pos < src.len() && src.byte(cur.pos) == '"' {
+        let .Some(s) = j_parse_string(src, mut cur) else { return .None }
+        parse_hex_argb(s)
+    } else {
+        let .Some(v) = j_parse_i64(src, mut cur) else { return .None }
+        if v < -2_147_483_648i64 || v > 4_294_967_295i64 {
+            return .None
+        }
+        .Some(i64_low_u32(v))
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn j_skip_ws(src: str, mut cur: JCursor) {
+    let n: u64 = src.len()
+    while cur.pos < n {
+        let b: u8 = src.byte(cur.pos)
+        if b == ' ' || b == '\t' || b == '\n' || b == '\r' {
+            cur.pos += 1u64
+        } else {
+            break
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn j_eat(src: str, mut cur: JCursor, ch: u8) -> bool {
+    if cur.pos < src.len() && src.byte(cur.pos) == ch {
+        cur.pos += 1u64
+        true
+    } else {
+        false
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn j_expect(src: str, mut cur: JCursor, ch: u8) -> bool {
+    j_skip_ws(src, mut cur)
+    j_eat(src, mut cur, ch)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn j_match_lit(src: str, mut cur: JCursor, lit: str) -> bool {
+    if cur.pos + lit.len() > src.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < lit.len() {
+        if src.byte(cur.pos + i) != lit.byte(i) {
+            return false
+        }
+        i += 1u64
+    }
+    cur.pos += lit.len()
+    true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn j_eat_null(src: str, mut cur: JCursor) -> bool {
+    j_skip_ws(src, mut cur)
+    j_match_lit(src, mut cur, "null")
+}
+
+@budget(max_heap_allocs: 0)
+priv fn j_parse_bool(src: str, mut cur: JCursor) -> Option<bool> {
+    j_skip_ws(src, mut cur)
+    if j_match_lit(src, mut cur, "true") {
+        .Some(true)
+    } else if j_match_lit(src, mut cur, "false") {
+        .Some(false)
+    } else {
+        .None
+    }
+}
+
+priv fn j_parse_num_token(src: str, mut cur: JCursor) -> Option<str> {
+    j_skip_ws(src, mut cur)
+    let start: u64 = cur.pos
+    let n: u64 = src.len()
+    if cur.pos < n && src.byte(cur.pos) == '-' {
+        cur.pos += 1u64
+    }
+    if cur.pos >= n { return .None }
+    let first: u8 = src.byte(cur.pos)
+    if first == '0' {
+        cur.pos += 1u64
+        if cur.pos < n && src.byte(cur.pos) >= '0' && src.byte(cur.pos) <= '9' {
+            return .None
+        }
+    } else if first >= '1' && first <= '9' {
+        while cur.pos < n && src.byte(cur.pos) >= '0' && src.byte(cur.pos) <= '9' {
+            cur.pos += 1u64
+        }
+    } else {
+        return .None
+    }
+    if cur.pos < n && src.byte(cur.pos) == '.' {
+        cur.pos += 1u64
+        let d0: u64 = cur.pos
+        while cur.pos < n && src.byte(cur.pos) >= '0' && src.byte(cur.pos) <= '9' {
+            cur.pos += 1u64
+        }
+        if cur.pos == d0 { return .None }
+    }
+    if cur.pos < n && (src.byte(cur.pos) == 'e' || src.byte(cur.pos) == 'E') {
+        cur.pos += 1u64
+        if cur.pos < n && (src.byte(cur.pos) == '+' || src.byte(cur.pos) == '-') {
+            cur.pos += 1u64
+        }
+        let e0: u64 = cur.pos
+        while cur.pos < n && src.byte(cur.pos) >= '0' && src.byte(cur.pos) <= '9' {
+            cur.pos += 1u64
+        }
+        if cur.pos == e0 { return .None }
+    }
+    if cur.pos - start > 64u64 { return .None }
+    .Some(src[start..cur.pos].clone())
+}
+
+priv fn j_parse_i64(src: str, mut cur: JCursor) -> Option<i64> {
+    let .Some(tok) = j_parse_num_token(src, mut cur) else { return .None }
+    try {
+        .Some(std.num.parse_i64(tok)?)
+    } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+}
+
+priv fn j_parse_f64(src: str, mut cur: JCursor) -> Option<f64> {
+    let .Some(tok) = j_parse_num_token(src, mut cur) else { return .None }
+    let v: Option<f64> = try {
+        .Some(std.num.parse_f64(tok)?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+    match v {
+        .Some(f) => if std.f64.is_finite(f) { .Some(f) } else { .None },
+        .None => .None,
+    }
+}
+
+priv fn j_parse_string(src: str, mut cur: JCursor) -> Option<str> {
+    if !j_expect(src, mut cur, '"') { return .None }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let n: u64 = src.len()
+    while cur.pos < n {
+        let b: u8 = src.byte(cur.pos)
+        cur.pos += 1u64
+        if b == '"' {
+            return try { .Some(out.to_str()?) } catch { std.Malformed { .. } => .None }
+        }
+        if b < 0x20u8 {
+            return .None
+        }
+        if b == '\\' {
+            if cur.pos >= n { return .None }
+            let esc: u8 = src.byte(cur.pos)
+            cur.pos += 1u64
+            if esc == '"' { out.push_byte('"') }
+            else if esc == '\\' { out.push_byte('\\') }
+            else if esc == '/' { out.push_byte('/') }
+            else if esc == 'b' { out.push_byte(0x08u8) }
+            else if esc == 'f' { out.push_byte(0x0Cu8) }
+            else if esc == 'n' { out.push_byte('\n') }
+            else if esc == 'r' { out.push_byte('\r') }
+            else if esc == 't' { out.push_byte('\t') }
+            else if esc == 'u' {
+                if cur.pos + 4u64 > n { return .None }
+                let .Some(h0) = hex_digit_val(src.byte(cur.pos)) else { return .None }
+                let .Some(h1) = hex_digit_val(src.byte(cur.pos + 1u64)) else { return .None }
+                let .Some(h2) = hex_digit_val(src.byte(cur.pos + 2u64)) else { return .None }
+                let .Some(h3) = hex_digit_val(src.byte(cur.pos + 3u64)) else { return .None }
+                cur.pos += 4u64
+                let cp: u32 = (h0 << 12u32) | (h1 << 8u32) | (h2 << 4u32) | h3
+                if !push_utf8_bmp(mut out, cp) {
+                    return .None
+                }
+            } else {
+                return .None
+            }
+        } else {
+            out.push_byte(b)
+        }
+        if out.len() > JSON_MAX_STR_BYTES {
+            return .None
+        }
+    }
+    .None
+}
+
+priv fn push_utf8_bmp(mut out: std.bytes.Bytes, cp: u32) -> bool {
+    if cp >= 0xD800u32 && cp <= 0xDFFFu32 {
+        return false
+    }
+    if cp < 0x80u32 {
+        out.push_byte(cp.to_u8())
+    } else if cp < 0x800u32 {
+        out.push_byte((0xC0u32 | (cp >> 6u32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else {
+        out.push_byte((0xE0u32 | (cp >> 12u32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    }
+    true
+}
+
+priv fn j_skip_value(src: str, mut cur: JCursor, depth: u32) -> bool {
+    if depth > JSON_MAX_DEPTH { return false }
+    j_skip_ws(src, mut cur)
+    if cur.pos >= src.len() { return false }
+    let b: u8 = src.byte(cur.pos)
+    if b == '"' {
+        j_parse_string(src, mut cur).is_some()
+    } else if b == '{' {
+        cur.pos += 1u64
+        j_skip_ws(src, mut cur)
+        if j_eat(src, mut cur, '}') { return true }
+        let fields: u64 = 0u64
+        while true {
+            if fields >= JSON_MAX_FIELDS { return false }
+            fields += 1u64
+            if j_parse_string(src, mut cur).is_none() { return false }
+            if !j_expect(src, mut cur, ':') { return false }
+            if !j_skip_value(src, mut cur, depth + 1u32) { return false }
+            j_skip_ws(src, mut cur)
+            if j_eat(src, mut cur, ',') { continue }
+            if j_eat(src, mut cur, '}') { return true }
+            return false
+        }
+        false
+    } else if b == '[' {
+        cur.pos += 1u64
+        j_skip_ws(src, mut cur)
+        if j_eat(src, mut cur, ']') { return true }
+        let items: u64 = 0u64
+        while true {
+            if items >= JSON_MAX_FIELDS { return false }
+            items += 1u64
+            if !j_skip_value(src, mut cur, depth + 1u32) { return false }
+            j_skip_ws(src, mut cur)
+            if j_eat(src, mut cur, ',') { continue }
+            if j_eat(src, mut cur, ']') { return true }
+            return false
+        }
+        false
+    } else if b == 't' || b == 'f' {
+        j_parse_bool(src, mut cur).is_some()
+    } else if b == 'n' {
+        j_match_lit(src, mut cur, "null")
+    } else {
+        j_parse_num_token(src, mut cur).is_some()
+    }
+}

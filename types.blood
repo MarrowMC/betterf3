@@ -1,0 +1,1442 @@
+namespace betterf3
+
+// Core data model for BetterF3: all 15 module kinds, per-module and general
+// configuration, styled 24-bit RGB text spans/lines, and the strongly-typed
+// DebugSnapshot input contract (with explicit availability flags so missing
+// telemetry is never fabricated).
+
+/// Total number of distinct upstream BetterF3 module kinds.
+pub const MODULE_KIND_COUNT: u64 = 15u64
+
+/// All 15 upstream BetterF3 module kinds (`v20.0.0`, `architectury/26.3`).
+@derive(Copy, Eq)
+pub enum ModuleKind {
+    /// `MinecraftModule` (`minecraft`).
+    Minecraft
+    /// `FpsModule` (`fps`).
+    Fps
+    /// `GraphicsModule` (`graphics`).
+    Graphics
+    /// `ServerModule` (`server`).
+    Server
+    /// `CoordsModule` (`coords`).
+    Coords
+    /// `ChunksModule` (`chunks`).
+    Chunks
+    /// `LocationModule` (`location`).
+    Location
+    /// `EntityModule` (`entity`).
+    Entity
+    /// `SoundModule` (`sound`).
+    Sound
+    /// `HelpModule` (`help`).
+    Help
+    /// `MiscLeftModule` (`miscleft`).
+    MiscLeft
+    /// `MiscRightModule` (`miscright`).
+    MiscRight
+    /// `SystemModule` (`system`).
+    System
+    /// `TargetModule` (`target`).
+    Target
+    /// `EmptyModule` (`empty`, displayed as `Separator`).
+    Empty
+}
+
+/// Returns all 15 `ModuleKind` variants in canonical registration order.
+pub fn all_module_kinds() -> Vec<ModuleKind> {
+    let v: Vec<ModuleKind> = Vec.with_capacity<ModuleKind>(MODULE_KIND_COUNT)
+    v.push(.Minecraft)
+    v.push(.Fps)
+    v.push(.Graphics)
+    v.push(.Server)
+    v.push(.Coords)
+    v.push(.Chunks)
+    v.push(.Location)
+    v.push(.Entity)
+    v.push(.Sound)
+    v.push(.Help)
+    v.push(.MiscLeft)
+    v.push(.MiscRight)
+    v.push(.System)
+    v.push(.Target)
+    v.push(.Empty)
+    v
+}
+
+/// Returns the stable numeric tag `0..15` for `kind`.
+@budget(max_heap_allocs: 0)
+pub fn ModuleKind.tag(kind: ModuleKind) -> u32 {
+    match kind {
+        .Minecraft => 0u32,
+        .Fps => 1u32,
+        .Graphics => 2u32,
+        .Server => 3u32,
+        .Coords => 4u32,
+        .Chunks => 5u32,
+        .Location => 6u32,
+        .Entity => 7u32,
+        .Sound => 8u32,
+        .Help => 9u32,
+        .MiscLeft => 10u32,
+        .MiscRight => 11u32,
+        .System => 12u32,
+        .Target => 13u32,
+        .Empty => 14u32,
+    }
+}
+
+/// Returns the upstream serialized module ID (`BaseModule.id`).
+pub fn ModuleKind.id(kind: ModuleKind) -> str {
+    match kind {
+        .Minecraft => "minecraft",
+        .Fps => "fps",
+        .Graphics => "graphics",
+        .Server => "server",
+        .Coords => "coords",
+        .Chunks => "chunks",
+        .Location => "location",
+        .Entity => "entity",
+        .Sound => "sound",
+        .Help => "help",
+        .MiscLeft => "miscleft",
+        .MiscRight => "miscright",
+        .System => "system",
+        .Target => "target",
+        .Empty => "empty",
+    }
+}
+
+/// Parses an upstream serialized module ID (case-insensitive ASCII).
+pub fn ModuleKind.from_id(id: str) -> Option<ModuleKind> {
+    if ascii_eq_ignore_case(id, "minecraft") { .Some(.Minecraft) }
+    else if ascii_eq_ignore_case(id, "fps") { .Some(.Fps) }
+    else if ascii_eq_ignore_case(id, "graphics") { .Some(.Graphics) }
+    else if ascii_eq_ignore_case(id, "server") { .Some(.Server) }
+    else if ascii_eq_ignore_case(id, "coords") { .Some(.Coords) }
+    else if ascii_eq_ignore_case(id, "chunks") { .Some(.Chunks) }
+    else if ascii_eq_ignore_case(id, "location") { .Some(.Location) }
+    else if ascii_eq_ignore_case(id, "entity") { .Some(.Entity) }
+    else if ascii_eq_ignore_case(id, "sound") { .Some(.Sound) }
+    else if ascii_eq_ignore_case(id, "help") { .Some(.Help) }
+    else if ascii_eq_ignore_case(id, "miscleft") { .Some(.MiscLeft) }
+    else if ascii_eq_ignore_case(id, "miscright") { .Some(.MiscRight) }
+    else if ascii_eq_ignore_case(id, "system") { .Some(.System) }
+    else if ascii_eq_ignore_case(id, "target") { .Some(.Target) }
+    else if ascii_eq_ignore_case(id, "empty") { .Some(.Empty) }
+    else { .None }
+}
+
+/// Returns the translation key `text.betterf3.module.<id>`.
+pub fn ModuleKind.lang_key(kind: ModuleKind) -> str {
+    let mid: str = kind.id()
+    "text.betterf3.module.${mid}"
+}
+
+/// Returns `true` when the module refreshes every frame instead of every `250 ms`
+/// (matches upstream `BaseModule.updatesEveryFrame` and `BaseModuleCachingTest`).
+@budget(max_heap_allocs: 0)
+pub fn ModuleKind.updates_every_frame(kind: ModuleKind) -> bool {
+    match kind {
+        .Minecraft => false,
+        .Graphics => false,
+        .Empty => false,
+        _ => true,
+    }
+}
+
+/// Returns the upstream default `name_color` (`0x00RRGGBB`).
+@budget(max_heap_allocs: 0)
+pub fn ModuleKind.default_name_color(kind: ModuleKind) -> u32 {
+    match kind {
+        .Minecraft => COLOR_MINECRAFT_NAME,
+        .Fps => MC_WHITE,
+        .Graphics => MC_GOLD,
+        .Server => MC_GRAY,
+        .Coords => MC_RED,
+        .Chunks => COLOR_SKY_NAME,
+        .Location => MC_DARK_GREEN,
+        .Entity => MC_RED,
+        .Sound => MC_GOLD,
+        .Help => COLOR_PASTEL_YELLOW,
+        .MiscLeft => COLOR_PASTEL_YELLOW,
+        .MiscRight => COLOR_PASTEL_YELLOW,
+        .System => MC_GOLD,
+        .Target => COLOR_SKY_NAME,
+        .Empty => MC_WHITE,
+    }
+}
+
+/// Returns the upstream default `value_color` (`0x00RRGGBB`).
+@budget(max_heap_allocs: 0)
+pub fn ModuleKind.default_value_color(kind: ModuleKind) -> u32 {
+    match kind {
+        .Minecraft => MC_DARK_GREEN,
+        .Fps => MC_WHITE,
+        .Graphics => MC_AQUA,
+        .Server => MC_YELLOW,
+        .Coords => MC_WHITE,
+        .Chunks => MC_YELLOW,
+        .Location => MC_AQUA,
+        .Entity => MC_YELLOW,
+        .Sound => MC_AQUA,
+        .Help => MC_AQUA,
+        .MiscLeft => MC_AQUA,
+        .MiscRight => MC_AQUA,
+        .System => MC_AQUA,
+        .Target => MC_YELLOW,
+        .Empty => MC_WHITE,
+    }
+}
+
+/// Returns the number of configured `DebugLine` entries in `kind` (max `12`).
+@budget(max_heap_allocs: 0)
+pub fn ModuleKind.line_count(kind: ModuleKind) -> u32 {
+    match kind {
+        .Minecraft => 1u32,
+        .Fps => 1u32,
+        .Graphics => 5u32,
+        .Server => 4u32,
+        .Coords => 7u32,
+        .Chunks => 11u32,
+        .Location => 12u32,
+        .Entity => 10u32,
+        .Sound => 3u32,
+        .Help => 4u32,
+        .MiscLeft => 1u32,
+        .MiscRight => 1u32,
+        .System => 11u32,
+        .Target => 12u32,
+        .Empty => 1u32,
+    }
+}
+
+/// Returns the bitmask with every valid line bit set for `kind`.
+@budget(max_heap_allocs: 0)
+pub fn ModuleKind.all_lines_mask(kind: ModuleKind) -> u32 {
+    let n: u32 = kind.line_count()
+    if n >= 32u32 { 0xFFFF_FFFFu32 } else { (1u32 << n) - 1u32 }
+}
+
+/// Returns the upstream `DebugLine.id()` for line `idx` of `kind`, or `""` if out of range.
+pub fn ModuleKind.line_id(kind: ModuleKind, idx: u32) -> str {
+    match kind {
+        .Minecraft => if idx == 0u32 { "minecraft" } else { "" },
+        .Fps => if idx == 0u32 { "fps" } else { "" },
+        .Graphics => match idx {
+            0u32 => "render_distance",
+            1u32 => "graphics",
+            2u32 => "clouds",
+            3u32 => "biome_blend_radius",
+            4u32 => "shader",
+            _ => "",
+        },
+        .Server => match idx {
+            0u32 => "server_tick",
+            1u32 => "packets_sent",
+            2u32 => "packets_received",
+            3u32 => "tick_manager_status",
+            _ => "",
+        },
+        .Coords => match idx {
+            0u32 => "player_coords",
+            1u32 => "block_coords",
+            2u32 => "chunk_relative_coords",
+            3u32 => "chunk_coords",
+            4u32 => "velocity",
+            5u32 => "absolute_velocity",
+            6u32 => "horizontal_velocity",
+            _ => "",
+        },
+        .Chunks => match idx {
+            0u32 => "chunk_sections",
+            1u32 => "chunk_culling",
+            2u32 => "pending_chunks",
+            3u32 => "pending_uploads",
+            4u32 => "available_buffers",
+            5u32 => "client_chunk_cache",
+            6u32 => "loaded_chunks",
+            7u32 => "loaded_chunks_server",
+            8u32 => "forceloaded_chunks",
+            9u32 => "spawn_chunks",
+            10u32 => "chunk_file",
+            _ => "",
+        },
+        .Location => match idx {
+            0u32 => "dimension",
+            1u32 => "facing",
+            2u32 => "rotation",
+            3u32 => "light",
+            4u32 => "light_server",
+            5u32 => "highest_block",
+            6u32 => "highest_block_server",
+            7u32 => "biome",
+            8u32 => "local_difficulty",
+            9u32 => "day_ticks",
+            10u32 => "days_played",
+            11u32 => "slime_chunk",
+            _ => "",
+        },
+        .Entity => match idx {
+            0u32 => "particles",
+            1u32 => "entities",
+            // Exact Minecraft 26.4.1 MobCategory enum order.
+            2u32 => "monster",
+            3u32 => "creature",
+            4u32 => "ambient",
+            5u32 => "axolotls",
+            6u32 => "underground_water_creature",
+            7u32 => "water_creature",
+            8u32 => "water_ambient",
+            9u32 => "misc",
+            _ => "",
+        },
+        .Sound => match idx {
+            0u32 => "sounds",
+            1u32 => "ambient_sounds",
+            2u32 => "mood",
+            _ => "",
+        },
+        .Help => match idx {
+            0u32 => "pie_graph_new",
+            1u32 => "fps_tps_new",
+            2u32 => "ping",
+            3u32 => "help",
+            _ => "",
+        },
+        .MiscLeft => if idx == 0u32 { "misc_left" } else { "" },
+        .MiscRight => if idx == 0u32 { "misc_right" } else { "" },
+        .System => match idx {
+            0u32 => "time",
+            1u32 => "java_version",
+            2u32 => "memory_usage",
+            3u32 => "allocation_rate",
+            4u32 => "allocated_memory",
+            5u32 => "cpu",
+            6u32 => "display",
+            7u32 => "gpu",
+            8u32 => "gpu_utilization",
+            9u32 => "graphics_api",
+            10u32 => "gpu_driver",
+            _ => "",
+        },
+        .Target => match idx {
+            0u32 => "targeted_block",
+            1u32 => "id_block",
+            2u32 => "block_states",
+            3u32 => "block_tags",
+            4u32 => "nothing",
+            5u32 => "targeted_fluid",
+            6u32 => "id_fluid",
+            7u32 => "fluid_states",
+            8u32 => "fluid_tags",
+            9u32 => "nothing2",
+            10u32 => "targeted_entity",
+            // MC 26.4.1 addition matching DebugEntryLookingAtEntityTags.
+            11u32 => "entity_tags",
+            _ => "",
+        },
+        .Empty => if idx == 0u32 { "nothing" } else { "" },
+    }
+}
+
+/// Finds the line index for `line_id` within `kind`.
+pub fn ModuleKind.find_line(kind: ModuleKind, line_id: str) -> Option<u32> {
+    let n: u32 = kind.line_count()
+    let i: u32 = 0u32
+    while i < n {
+        if kind.line_id(i) == line_id {
+            return .Some(i)
+        }
+        i += 1u32
+    }
+    .None
+}
+
+/// Returns `true` iff line `idx` of `kind` is allowed when `reducedDebugInfo` is active.
+/// Security / fair-play invariant: never permits world coordinates, chunk coordinates,
+/// velocity, facing/rotation, biome, light, heightmaps, local difficulty, slime chunk,
+/// region file, mob-category counts, sound/mood, or targeted block/fluid/entity.
+@budget(max_heap_allocs: 0)
+pub fn ModuleKind.line_in_reduced_debug(kind: ModuleKind, idx: u32) -> bool {
+    match kind {
+        .Minecraft => idx == 0u32,
+        .Fps => idx == 0u32,
+        .Graphics => idx == 0u32 || idx == 3u32,
+        .Server => idx < 4u32,
+        .Coords => idx == 2u32, // chunk_relative_coords (x & 15, y & 15, z & 15) only
+        .Chunks => idx == 0u32 || idx == 2u32 || idx == 3u32 || idx == 4u32 || idx == 5u32,
+        .Location => false,
+        .Entity => idx == 0u32 || idx == 1u32,
+        .Sound => false,
+        .Help => idx < 4u32,
+        .MiscLeft => idx == 0u32,  // per-line allowed_in_reduced also enforced
+        .MiscRight => idx == 0u32, // per-line allowed_in_reduced also enforced
+        .System => idx < 11u32,
+        .Target => false,
+        .Empty => idx == 0u32,
+    }
+}
+
+/// Returns `true` when line `idx` is shown as a toggle in `EditModulesScreen`
+/// (upstream shows toggles when `lines.size() > 1` and skips `""` and `"nothing"`).
+@budget(max_heap_allocs: 0)
+pub fn ModuleKind.line_editable_in_gui(kind: ModuleKind, idx: u32) -> bool {
+    if kind.line_count() <= 1u32 || idx >= kind.line_count() {
+        return false
+    }
+    if kind == ModuleKind.Target && idx == 4u32 {
+        return false // "nothing"
+    }
+    true
+}
+
+/// Returns the default extra color slot `(a, b, c)` for `kind`:
+/// - `Coords`: `(color_x, color_y, color_z)`
+/// - `Fps`: `(color_high, color_med, color_low)`
+/// - `Chunks`: `(chunks_enabled_color, chunks_disabled_color, total_chunks_color)`
+/// - `Entity`: `(total_entities_color, 0, 0)`
+/// - `Help`: `(enabled_color, disabled_color, 0)`
+/// - `Sound`: `(maximum_color, 0, 0)`
+/// - others: `(0, 0, 0)`
+@budget(max_heap_allocs: 0)
+pub fn ModuleKind.default_extra_colors(kind: ModuleKind) -> (u32, u32, u32) {
+    match kind {
+        .Coords => (MC_RED, MC_GREEN, MC_AQUA),
+        .Fps => (MC_GREEN, MC_YELLOW, MC_RED),
+        .Chunks => (MC_GREEN, MC_RED, MC_GOLD),
+        .Entity => (MC_GOLD, 0u32, 0u32),
+        .Help => (MC_GREEN, MC_RED, 0u32),
+        .Sound => (MC_DARK_AQUA, 0u32, 0u32),
+        _ => (0u32, 0u32, 0u32),
+    }
+}
+
+/// Serializable configuration for one module instance in the left or right column.
+pub struct ModuleConfig {
+    /// Module kind.
+    pub kind: ModuleKind
+    /// Whether this module is enabled.
+    pub enabled: bool
+    /// Line label RGB color (`0x00RRGGBB`).
+    pub name_color: u32
+    /// Line value RGB color (`0x00RRGGBB`).
+    pub value_color: u32
+    /// Bitmask of enabled lines (bit `i` corresponds to `kind.line_id(i)`).
+    pub lines_mask: u32
+    /// Module-specific color slot A (`color_x` / `color_high` / `enabled_color` / `total_entities_color` / `maximum_color`).
+    pub color_a: u32
+    /// Module-specific color slot B (`color_y` / `color_med` / `disabled_color`).
+    pub color_b: u32
+    /// Module-specific color slot C (`color_z` / `color_low` / `total_chunks_color`).
+    pub color_c: u32
+    /// `EmptyModule` blank line count (`1..=20`).
+    pub empty_lines: u32
+    /// `SystemModule` percentage-based memory usage coloring toggle.
+    pub memory_color_toggle: bool
+    /// `SystemModule` `DateTimeFormatter` pattern (default `"HH:mm:ss"`).
+    pub time_format: str
+}
+
+/// Returns a fresh default `ModuleConfig` for `kind`.
+pub fn ModuleConfig.defaults(kind: ModuleKind) -> ModuleConfig {
+    let (ca, cb, cc): (u32, u32, u32) = kind.default_extra_colors()
+    ModuleConfig {
+        kind: kind
+        enabled: true
+        name_color: kind.default_name_color()
+        value_color: kind.default_value_color()
+        lines_mask: kind.all_lines_mask()
+        color_a: ca
+        color_b: cb
+        color_c: cc
+        empty_lines: 1u32
+        memory_color_toggle: true
+        time_format: DEFAULT_TIME_FORMAT
+    }
+}
+
+/// Returns an independent copy of `m`.
+pub fn ModuleConfig.duplicate(m: ModuleConfig) -> ModuleConfig {
+    ModuleConfig {
+        kind: m.kind
+        enabled: m.enabled
+        name_color: m.name_color
+        value_color: m.value_color
+        lines_mask: m.lines_mask
+        color_a: m.color_a
+        color_b: m.color_b
+        color_c: m.color_c
+        empty_lines: m.empty_lines
+        memory_color_toggle: m.memory_color_toggle
+        time_format: m.time_format.clone()
+    }
+}
+
+/// Returns `true` when two `ModuleConfig` values are equal.
+@budget(max_heap_allocs: 0)
+pub fn ModuleConfig.equals(a: ModuleConfig, b: ModuleConfig) -> bool {
+    a.kind == b.kind
+        && a.enabled == b.enabled
+        && a.name_color == b.name_color
+        && a.value_color == b.value_color
+        && a.lines_mask == b.lines_mask
+        && a.color_a == b.color_a
+        && a.color_b == b.color_b
+        && a.color_c == b.color_c
+        && a.empty_lines == b.empty_lines
+        && a.memory_color_toggle == b.memory_color_toggle
+        && a.time_format == b.time_format
+}
+
+/// Returns `true` when line `idx` is enabled in `m`.
+@budget(max_heap_allocs: 0)
+pub fn ModuleConfig.is_line_enabled(m: ModuleConfig, idx: u32) -> bool {
+    if idx >= m.kind.line_count() || idx >= 32u32 {
+        return false
+    }
+    (m.lines_mask & (1u32 << idx)) != 0u32
+}
+
+/// Sets the enabled flag for line `idx` in `m`.
+@budget(max_heap_allocs: 0)
+pub fn ModuleConfig.set_line_enabled(mut m: ModuleConfig, idx: u32, on: bool) {
+    if idx >= m.kind.line_count() || idx >= 32u32 {
+        return
+    }
+    let bit: u32 = 1u32 << idx
+    if on {
+        m.lines_mask = m.lines_mask | bit
+    } else {
+        m.lines_mask = m.lines_mask & (~bit)
+    }
+}
+
+/// Returns `true` when line `idx` may be rendered (enabled AND permitted under `reduced_debug`).
+@budget(max_heap_allocs: 0)
+pub fn ModuleConfig.line_visible(m: ModuleConfig, idx: u32, reduced_debug: bool) -> bool {
+    if !m.enabled || !m.is_line_enabled(idx) {
+        return false
+    }
+    if reduced_debug && !m.kind.line_in_reduced_debug(idx) {
+        return false
+    }
+    true
+}
+
+/// Sanitizes colors, line mask, `empty_lines`, and `time_format` in place.
+pub fn ModuleConfig.sanitize(mut m: ModuleConfig) {
+    m.name_color = mask_rgb(m.name_color)
+    m.value_color = mask_rgb(m.value_color)
+    m.color_a = mask_rgb(m.color_a)
+    m.color_b = mask_rgb(m.color_b)
+    m.color_c = mask_rgb(m.color_c)
+    m.lines_mask = m.lines_mask & m.kind.all_lines_mask()
+    m.empty_lines = clamp_u32(m.empty_lines, MIN_EMPTY_LINES, MAX_EMPTY_LINES)
+    if !is_valid_time_format(m.time_format) {
+        m.time_format = DEFAULT_TIME_FORMAT
+    }
+}
+
+/// Computes a deterministic 64-bit hash of `m` for dirty-flag cache invalidation.
+@budget(max_heap_allocs: 0)
+pub fn ModuleConfig.config_hash(m: ModuleConfig) -> u64 {
+    let h: u64 = FNV_OFFSET_BASIS
+    h = fnv_mix_u64(h, m.kind.tag().to_u64())
+    h = fnv_mix_u64(h, if m.enabled { 1u64 } else { 0u64 })
+    h = fnv_mix_u64(h, m.name_color.to_u64())
+    h = fnv_mix_u64(h, m.value_color.to_u64())
+    h = fnv_mix_u64(h, m.lines_mask.to_u64())
+    h = fnv_mix_u64(h, m.color_a.to_u64())
+    h = fnv_mix_u64(h, m.color_b.to_u64())
+    h = fnv_mix_u64(h, m.color_c.to_u64())
+    h = fnv_mix_u64(h, m.empty_lines.to_u64())
+    h = fnv_mix_u64(h, if m.memory_color_toggle { 1u64 } else { 0u64 })
+    fnv_mix_str(h, m.time_format)
+}
+
+/// Clones a `Vec<ModuleConfig>`.
+pub fn clone_module_list(src: [ModuleConfig]) -> Vec<ModuleConfig> {
+    let out: Vec<ModuleConfig> = Vec.with_capacity<ModuleConfig>(src.len())
+    let i: u64 = 0u64
+    while i < src.len() {
+        out.push(src[i].clone())
+        i += 1u64
+    }
+    out
+}
+
+/// Returns `true` when two module lists are element-wise equal.
+@budget(max_heap_allocs: 0)
+pub fn module_list_equals(a: [ModuleConfig], b: [ModuleConfig]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < a.len() {
+        if !a[i].equals(b[i]) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// All 15 upstream `GeneralOptions` settings.
+@derive(Copy, Eq)
+pub struct GeneralOptions {
+    /// `disable_mod`: restore vanilla F3 HUD when `true` (default `false`).
+    pub disable_mod: bool
+    /// `auto_start`: automatically open F3 when the game/world starts (default `false`).
+    pub auto_start: bool
+    /// `space_modules`: insert a blank line after every enabled module (default `false`).
+    pub space_modules: bool
+    /// `shadow_text`: render a drop shadow behind all debug text (default `true`).
+    pub shadow_text: bool
+    /// `animations`: enable slide-in / slide-out open and close animations (default `true`).
+    pub animations: bool
+    /// `animationSpeed`: slide animation speed in `1.0..=3.0` (default `1.0`).
+    pub animation_speed: f64
+    /// `fontScale`: debug HUD text scale in `0.1..=2.0` (default `1.0`).
+    pub font_scale: f64
+    /// `background_color`: ARGB color behind every debug line (default `0x6F505050`).
+    pub background_color: u32
+    /// `hide_debug_crosshair`: hide the 3D debug crosshair while F3 is open (default `false`).
+    pub hide_debug_crosshair: bool
+    /// `hide_sidebar`: hide the scoreboard sidebar while F3 is open (default `true`).
+    pub hide_sidebar: bool
+    /// `hide_bossbar`: hide the boss health bar while F3 is open (default `true`).
+    pub hide_bossbar: bool
+    /// `always_show_profiler`: always enable the profiler pie chart with F3 (default `false`).
+    pub always_show_profiler: bool
+    /// `always_show_tps`: always enable the FPS/TPS graph with F3; mutually exclusive with `always_show_ping` (default `false`).
+    pub always_show_tps: bool
+    /// `always_show_ping`: always enable the ping/bandwidth graph with F3; mutually exclusive with `always_show_tps` (default `false`).
+    pub always_show_ping: bool
+    /// `performance_optimizations`: enable dirty-flag module line caching and 250 ms static throttling (default `true`).
+    pub performance_optimizations: bool
+}
+
+/// Returns upstream default `GeneralOptions`.
+@budget(max_heap_allocs: 0)
+pub fn GeneralOptions.defaults() -> GeneralOptions {
+    GeneralOptions {
+        disable_mod: false
+        auto_start: false
+        space_modules: false
+        shadow_text: true
+        animations: true
+        animation_speed: 1.0f64
+        font_scale: 1.0f64
+        background_color: DEFAULT_BACKGROUND_ARGB
+        hide_debug_crosshair: false
+        hide_sidebar: true
+        hide_bossbar: true
+        always_show_profiler: false
+        always_show_tps: false
+        always_show_ping: false
+        performance_optimizations: true
+    }
+}
+
+/// Sets `always_show_tps` while enforcing mutual exclusion with `always_show_ping`.
+@budget(max_heap_allocs: 0)
+pub fn GeneralOptions.set_always_show_tps(mut g: GeneralOptions, on: bool) {
+    g.always_show_tps = on
+    if on {
+        g.always_show_ping = false
+    }
+}
+
+/// Sets `always_show_ping` while enforcing mutual exclusion with `always_show_tps`.
+@budget(max_heap_allocs: 0)
+pub fn GeneralOptions.set_always_show_ping(mut g: GeneralOptions, on: bool) {
+    g.always_show_ping = on
+    if on {
+        g.always_show_tps = false
+    }
+}
+
+/// Returns a sanitized copy of `g` (clamped finite floats and TPS/ping mutual exclusion).
+@budget(max_heap_allocs: 0)
+pub fn GeneralOptions.sanitized(g: GeneralOptions) -> GeneralOptions {
+    let out: GeneralOptions = g
+    out.animation_speed = clamp_f64_finite(g.animation_speed, MIN_ANIMATION_SPEED, MAX_ANIMATION_SPEED, 1.0f64)
+    out.font_scale = clamp_f64_finite(g.font_scale, MIN_FONT_SCALE, MAX_FONT_SCALE, 1.0f64)
+    if out.always_show_tps && out.always_show_ping {
+        out.always_show_ping = false
+    }
+    out
+}
+
+/// Complete BetterF3 configuration (`general`, `modules_left`, `modules_right`).
+pub struct Config {
+    /// General options.
+    pub general: GeneralOptions
+    /// Ordered left-column module instances.
+    pub modules_left: Vec<ModuleConfig>
+    /// Ordered right-column module instances.
+    pub modules_right: Vec<ModuleConfig>
+}
+
+/// Returns the exact upstream default left-column module list (12 entries).
+pub fn default_modules_left() -> Vec<ModuleConfig> {
+    let v: Vec<ModuleConfig> = Vec.with_capacity<ModuleConfig>(12u64)
+    v.push(ModuleConfig.defaults(.Minecraft))
+    v.push(ModuleConfig.defaults(.Fps))
+    v.push(ModuleConfig.defaults(.Graphics))
+    v.push(ModuleConfig.defaults(.Server))
+    v.push(ModuleConfig.defaults(.Coords))
+    v.push(ModuleConfig.defaults(.Chunks))
+    v.push(ModuleConfig.defaults(.Location))
+    v.push(ModuleConfig.defaults(.Entity))
+    v.push(ModuleConfig.defaults(.Sound))
+    v.push(ModuleConfig.defaults(.Help))
+    v.push(ModuleConfig.defaults(.Empty))
+    v.push(ModuleConfig.defaults(.MiscLeft))
+    v
+}
+
+/// Returns the exact upstream default right-column module list (4 entries).
+pub fn default_modules_right() -> Vec<ModuleConfig> {
+    let v: Vec<ModuleConfig> = Vec.with_capacity<ModuleConfig>(4u64)
+    v.push(ModuleConfig.defaults(.System))
+    v.push(ModuleConfig.defaults(.MiscRight))
+    v.push(ModuleConfig.defaults(.Empty))
+    v.push(ModuleConfig.defaults(.Target))
+    v
+}
+
+/// Returns the complete upstream default `Config`.
+pub fn Config.defaults() -> Config {
+    Config {
+        general: GeneralOptions.defaults()
+        modules_left: default_modules_left()
+        modules_right: default_modules_right()
+    }
+}
+
+/// Returns an independent copy of `cfg`.
+pub fn Config.duplicate(cfg: Config) -> Config {
+    Config {
+        general: cfg.general
+        modules_left: clone_module_list(cfg.modules_left.view_of())
+        modules_right: clone_module_list(cfg.modules_right.view_of())
+    }
+}
+
+/// Returns `true` when `a` and `b` match in all general options and both module lists.
+@budget(max_heap_allocs: 0)
+pub fn Config.equals(a: Config, b: Config) -> bool {
+    a.general == b.general
+        && module_list_equals(a.modules_left.view_of(), b.modules_left.view_of())
+        && module_list_equals(a.modules_right.view_of(), b.modules_right.view_of())
+}
+
+/// Returns `true` when `cfg` equals `Config.defaults()`.
+pub fn Config.is_default(cfg: Config) -> bool {
+    let d: Config = Config.defaults()
+    cfg.equals(d)
+}
+
+/// Sanitizes `cfg` in place (clamping floats, colors, `empty_lines`, `time_format`, and list lengths).
+pub fn Config.sanitize(mut cfg: Config) {
+    cfg.general = cfg.general.sanitized()
+    while cfg.modules_left.len() > MAX_MODULES_PER_SIDE {
+        let _dropped: Option<ModuleConfig> = try { .Some(cfg.modules_left.pop()?) } catch { NotFound { .. } => .None }
+    }
+    while cfg.modules_right.len() > MAX_MODULES_PER_SIDE {
+        let _dropped: Option<ModuleConfig> = try { .Some(cfg.modules_right.pop()?) } catch { NotFound { .. } => .None }
+    }
+    let i: u64 = 0u64
+    while i < cfg.modules_left.len() {
+        let m: ModuleConfig = cfg.modules_left[i].clone()
+        m.sanitize()
+        cfg.modules_left[i] = m
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < cfg.modules_right.len() {
+        let m: ModuleConfig = cfg.modules_right[j].clone()
+        m.sanitize()
+        cfg.modules_right[j] = m
+        j += 1u64
+    }
+}
+
+/// One colored plain-text run inside a `StyledLine` (no embedded section-sign codes).
+pub struct TextSpan {
+    /// Plain UTF-8 text.
+    pub text: str
+    /// 24-bit RGB color (`0x00RRGGBB`).
+    pub rgb: u32
+    /// Bold flag.
+    pub bold: bool
+    /// Italic flag.
+    pub italic: bool
+}
+
+/// Creates a plain colored `TextSpan`.
+pub fn TextSpan.new(text: str, rgb: u32) -> TextSpan {
+    TextSpan { text: text.clone(), rgb: mask_rgb(rgb), bold: false, italic: false }
+}
+
+/// Clones a `TextSpan`.
+pub fn TextSpan.duplicate(s: TextSpan) -> TextSpan {
+    TextSpan { text: s.text.clone(), rgb: s.rgb, bold: s.bold, italic: s.italic }
+}
+
+/// A single rendered F3 debug line composed of 24-bit RGB `TextSpan`s.
+/// An empty `spans` vector represents a blank spacer line.
+pub struct StyledLine {
+    /// Ordered colored runs (empty for a blank line).
+    pub spans: Vec<TextSpan>
+}
+
+/// Creates an empty (blank spacer) `StyledLine`.
+pub fn StyledLine.empty() -> StyledLine {
+    StyledLine { spans: Vec.new<TextSpan>() }
+}
+
+/// Creates a single-span `StyledLine`.
+pub fn StyledLine.single(text: str, rgb: u32) -> StyledLine {
+    let line: StyledLine = StyledLine.empty()
+    line.push(text, rgb)
+    line
+}
+
+/// Clones a `StyledLine`.
+pub fn StyledLine.duplicate(line: StyledLine) -> StyledLine {
+    let out: Vec<TextSpan> = Vec.with_capacity<TextSpan>(line.spans.len())
+    let i: u64 = 0u64
+    while i < line.spans.len() {
+        out.push(line.spans[i].clone())
+        i += 1u64
+    }
+    StyledLine { spans: out }
+}
+
+/// Appends a non-empty plain-text span in `rgb`.
+pub fn StyledLine.push(mut line: StyledLine, text: str, rgb: u32) {
+    if text.len() == 0u64 {
+        return
+    }
+    line.spans.push(TextSpan.new(text, rgb))
+}
+
+/// Appends a non-empty styled span.
+pub fn StyledLine.push_styled(mut line: StyledLine, text: str, rgb: u32, bold: bool, italic: bool) {
+    if text.len() == 0u64 {
+        return
+    }
+    line.spans.push(TextSpan { text: text.clone(), rgb: mask_rgb(rgb), bold: bold, italic: italic })
+}
+
+/// Appends all spans from `other` onto `line`.
+pub fn StyledLine.append(mut line: StyledLine, other: StyledLine) {
+    let i: u64 = 0u64
+    while i < other.spans.len() {
+        line.spans.push(other.spans[i].clone())
+        i += 1u64
+    }
+}
+
+/// Returns `true` when `line` contains zero visible bytes.
+@budget(max_heap_allocs: 0)
+pub fn StyledLine.is_empty(line: StyledLine) -> bool {
+    let i: u64 = 0u64
+    while i < line.spans.len() {
+        if line.spans[i].text.len() > 0u64 {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Concatenates all spans into plain UTF-8 text (without formatting codes).
+pub fn StyledLine.plain_text(line: StyledLine) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < line.spans.len() {
+        out.push_str(line.spans[i].text)
+        i += 1u64
+    }
+    bytes_to_str_lossless(out)
+}
+
+/// Parses legacy Minecraft section-sign (`U+00A7`, UTF-8 `0xC2 0xA7`) formatting codes into
+/// plain `TextSpan`s so rendering and measurement never pass raw formatting bytes to `Ui.measure_text`.
+pub fn parse_legacy_spans(raw: str, default_rgb: u32) -> StyledLine {
+    let line: StyledLine = StyledLine.empty()
+    let cur_rgb: u32 = mask_rgb(default_rgb)
+    let bold: bool = false
+    let italic: bool = false
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let n: u64 = raw.len()
+    let i: u64 = 0u64
+    while i < n {
+        if raw.byte(i) == 0xC2u8 && i + 2u64 < n && raw.byte(i + 1u64) == 0xA7u8 {
+            let code: u8 = ascii_lower(raw.byte(i + 2u64))
+            if buf.len() > 0u64 {
+                line.push_styled(bytes_to_str_lossless(buf), cur_rgb, bold, italic)
+                buf.clear()
+            }
+            if legacy_code_rgb(code) is .Some(rgb) {
+                cur_rgb = rgb
+                bold = false
+                italic = false
+            } else if code == 'l' {
+                bold = true
+            } else if code == 'o' {
+                italic = true
+            } else if code == 'r' {
+                cur_rgb = mask_rgb(default_rgb)
+                bold = false
+                italic = false
+            }
+            // k/m/n (obfuscated/strikethrough/underline) are consumed cleanly without leaking bytes.
+            i += 3u64
+        } else {
+            buf.push_byte(raw.byte(i))
+            i += 1u64
+        }
+    }
+    if buf.len() > 0u64 {
+        line.push_styled(bytes_to_str_lossless(buf), cur_rgb, bold, italic)
+    }
+    line
+}
+
+/// Formats `"name: value"` strings using `name_rgb` before the first `':'` and `value_rgb` after,
+/// matching upstream `Utils.formattedFromString`. Strings without `':'` use `COLOR_DEFAULT_TEXT`.
+pub fn formatted_from_string(raw: str, name_rgb: u32, value_rgb: u32) -> StyledLine {
+    let colon: Option<u64> = try { .Some(raw.find(":")?) } catch { NotFound { .. } => .None }
+    match colon {
+        .Some(pos) => {
+            let left: str = raw[0u64..pos].clone()
+            let right: str = if pos + 1u64 < raw.len() { raw[(pos + 1u64)..raw.len()].clone() } else { "" }
+            let out: StyledLine = parse_legacy_spans(left, name_rgb)
+            out.push(":", name_rgb)
+            let rv: StyledLine = parse_legacy_spans(right, value_rgb)
+            out.append(rv)
+            out
+        },
+        .None => parse_legacy_spans(raw, COLOR_DEFAULT_TEXT),
+    }
+}
+
+/// Substitutes styled arguments into a localized template (`%s`, `%1$s`..`%9$s`, `%.0f`, `%%`),
+/// coloring literal template segments with `literal_rgb`.
+pub fn format_styled_template(tmpl: str, args: [StyledLine], literal_rgb: u32) -> StyledLine {
+    let out: StyledLine = StyledLine.empty()
+    let lit: std.bytes.Bytes = std.bytes.Bytes.new()
+    let n: u64 = tmpl.len()
+    let i: u64 = 0u64
+    let next_arg: u64 = 0u64
+    while i < n {
+        let b: u8 = tmpl.byte(i)
+        if b == '%' && i + 1u64 < n {
+            let b1: u8 = tmpl.byte(i + 1u64)
+            if b1 == '%' {
+                lit.push_byte('%')
+                i += 2u64
+            } else if b1 == 's' || b1 == 'd' {
+                if lit.len() > 0u64 {
+                    out.push(bytes_to_str_lossless(lit), literal_rgb)
+                    lit.clear()
+                }
+                if next_arg < args.len() {
+                    out.append(args[next_arg])
+                }
+                next_arg += 1u64
+                i += 2u64
+            } else if b1 >= '1' && b1 <= '9' && i + 3u64 < n && tmpl.byte(i + 2u64) == '$' && (tmpl.byte(i + 3u64) == 's' || tmpl.byte(i + 3u64) == 'd') {
+                if lit.len() > 0u64 {
+                    out.push(bytes_to_str_lossless(lit), literal_rgb)
+                    lit.clear()
+                }
+                let idx: u64 = (b1 - '1').to_u64()
+                if idx < args.len() {
+                    out.append(args[idx])
+                }
+                i += 4u64
+            } else if b1 == '.' && i + 3u64 < n && tmpl.byte(i + 2u64) == '0' && tmpl.byte(i + 3u64) == 'f' {
+                if lit.len() > 0u64 {
+                    out.push(bytes_to_str_lossless(lit), literal_rgb)
+                    lit.clear()
+                }
+                if next_arg < args.len() {
+                    out.append(args[next_arg])
+                }
+                next_arg += 1u64
+                i += 4u64
+            } else {
+                lit.push_byte(b)
+                i += 1u64
+            }
+        } else {
+            lit.push_byte(b)
+            i += 1u64
+        }
+    }
+    if lit.len() > 0u64 {
+        out.push(bytes_to_str_lossless(lit), literal_rgb)
+    }
+    out
+}
+
+/// Vanilla `CloudStatus` enum.
+@derive(Copy, Eq)
+pub enum CloudMode {
+    /// Clouds off.
+    Off
+    /// Fast clouds.
+    Fast
+    /// Fancy clouds.
+    Fancy
+}
+
+/// Vanilla `TickRateManager` / `ServerTickRateManager` display status.
+@derive(Copy, Eq)
+pub enum TickStatus {
+    /// Running normally.
+    Normal
+    /// Frozen (`/tick freeze`).
+    Frozen
+    /// Frozen and stepping forward (`/tick step`).
+    Stepping
+    /// Sprinting (`/tick sprint`, integrated server).
+    Sprinting
+}
+
+/// Slime-chunk status for `LocationModule`.
+@derive(Copy, Eq)
+pub enum SlimeStatus {
+    /// Remote server (seed unknown; never guessed).
+    Unknown
+    /// Integrated server confirmed slime chunk.
+    Yes
+    /// Integrated server confirmed non-slime chunk.
+    No
+}
+
+/// Active screen classification for `DebugRenderer.newText` visibility gating.
+@derive(Copy, Eq)
+pub enum ActiveScreenKind {
+    /// No screen open (in-game).
+    None
+    /// Vanilla `ChatScreen` (F3 stays visible, matching upstream).
+    Chat
+    /// BetterF3 `ModulesScreen` (F3 stays visible for live layout preview, matching upstream).
+    Modules
+    /// Any other screen (Pause, Inventory, Title, other mod screen; F3 text hidden).
+    Other
+}
+
+/// One `Heightmap.Types` sample (`label` from `DebugEntryHeightmap.HEIGHTMAP_NAMES`, `y` block height).
+pub struct HeightmapEntry {
+    /// Display label (e.g. `"Surface"`, `"Motion"`, `"Motion (w/o Leaves)"`, `"Ocean Floor"`).
+    pub label: str
+    /// Highest block Y coordinate (`<= -1` is skipped by upstream `LocationModule`).
+    pub y: i32
+}
+
+/// One block-state or fluid-state property (`key`, `value`, optional boolean highlight).
+pub struct PropEntry {
+    /// Property name (e.g. `"facing"`, `"waterlogged"`, `"level"`).
+    pub key: str
+    /// Property value string (e.g. `"north"`, `"true"`, `"0"`).
+    pub value: str
+    /// `0` = non-boolean, `1` = `true` (green), `2` = `false` (red).
+    pub bool_kind: u8
+}
+
+/// Targeted block snapshot from `cameraEntity.pick(20.0, 0.0, false)`.
+pub struct TargetBlockInfo {
+    /// Block X.
+    pub x: i32
+    /// Block Y.
+    pub y: i32
+    /// Block Z.
+    pub z: i32
+    /// Registry ID (e.g. `"minecraft:oak_stairs"`).
+    pub id: str
+    /// `BlockState` properties.
+    pub props: Vec<PropEntry>
+    /// `BlockState` tag IDs (without or with leading `'#'`; normalized on format).
+    pub tags: Vec<str>
+}
+
+/// Targeted fluid snapshot from `cameraEntity.pick(20.0, 0.0, true)`.
+pub struct TargetFluidInfo {
+    /// Block X.
+    pub x: i32
+    /// Block Y.
+    pub y: i32
+    /// Block Z.
+    pub z: i32
+    /// Registry ID (e.g. `"minecraft:water"`, `"minecraft:empty"`).
+    pub id: str
+    /// `FluidState` properties.
+    pub props: Vec<PropEntry>
+    /// `FluidState` tag IDs.
+    pub tags: Vec<str>
+}
+
+/// Targeted entity snapshot from `Minecraft.crosshairPickEntity`.
+pub struct TargetEntityInfo {
+    /// Registry ID (e.g. `"minecraft:cow"`).
+    pub id: str
+    /// `EntityType` tag IDs (MC `26.4.1` `DebugEntryLookingAtEntityTags`).
+    pub tags: Vec<str>
+}
+
+/// One line supplied to `MiscLeftModule` or `MiscRightModule` (including other mods'
+/// `BuiltInClientRegistries.DEBUG_SCREEN_ENTRY` lines and facts).
+pub struct MiscEntryLine {
+    /// Raw text (may contain `"label: value"` or legacy section-sign codes).
+    pub text: str
+    /// `true` iff the originating `DebugScreenEntry.isAllowed(true)` permits display under `reducedDebugInfo`.
+    pub allowed_in_reduced: bool
+}
+
+/// Complete, strongly-typed per-frame telemetry snapshot consumed by all 15 BetterF3 modules.
+/// Every optional/nullable field defaults to absent so missing host telemetry is never fabricated.
+pub struct DebugSnapshot {
+    /// `true` when `minecraft.level != null`.
+    pub in_level: bool
+    /// `true` when `minecraft.showOnlyReducedInfo()` is active.
+    pub reduced_debug: bool
+    /// `Level.getGameTime()` (for velocity delta tracking).
+    pub game_time: i64
+
+    // --- MinecraftModule ---
+    /// `SharedConstants.getCurrentVersion().name()` (e.g. `"26.4.1"`).
+    pub mc_version_name: str
+    /// `Minecraft.getLaunchedVersion()`.
+    pub launched_version: str
+    /// `ClientBrandRetriever.getClientModName()`.
+    pub client_brand: str
+
+    // --- FpsModule ---
+    /// `true` when FPS telemetry is present.
+    pub has_fps: bool
+    /// `Minecraft.getFps()`.
+    pub fps: i32
+    /// `Options.framerateLimit().get()` (`260` = unlimited).
+    pub framerate_limit: i32
+    /// `Options.enableVsync().get()`.
+    pub vsync: bool
+
+    // --- GraphicsModule ---
+    /// `true` when graphics options telemetry is present.
+    pub has_graphics: bool
+    /// `LevelExtractor.lastViewDistance()`.
+    pub render_distance: i32
+    /// `Options.graphicsPreset().get().toString()` (e.g. `"fancy"`, `"fast"`, `"fabulous"`, `"custom"`).
+    pub graphics_preset: str
+    /// `Options.cloudStatus().get()`.
+    pub clouds: CloudMode
+    /// `Options.biomeBlendRadius().get()`.
+    pub biome_blend_radius: i32
+    /// `GameRenderer.getAppliedPostEffects()` identifiers.
+    pub post_effects: Vec<str>
+
+    // --- ServerModule ---
+    /// `true` when running an integrated singleplayer server.
+    pub has_integrated_server: bool
+    /// `ClientCommonPacketListenerImpl.serverBrand()` (when remote).
+    pub server_brand: str
+    /// `IntegratedServer.getCurrentSmoothedTickTime()` in ms (valid when `has_integrated_server`).
+    pub smoothed_tick_ms: f64
+    /// `true` when `Minecraft.getConnection() != null`.
+    pub has_connection: bool
+    /// `Connection.getAverageSentPackets()`.
+    pub avg_packets_sent: f64
+    /// `Connection.getAverageReceivedPackets()`.
+    pub avg_packets_received: f64
+    /// `TickRateManager` status (valid when `in_level`).
+    pub tick_status: TickStatus
+
+    // --- CoordsModule & camera ---
+    /// `true` when `Minecraft.getCameraEntity() != null`.
+    pub has_camera: bool
+    /// Camera entity X.
+    pub cam_x: f64
+    /// Camera entity Y.
+    pub cam_y: f64
+    /// Camera entity Z.
+    pub cam_z: f64
+    /// Camera entity yaw (`getYRot()`).
+    pub cam_yaw: f64
+    /// Camera entity pitch (`getXRot()`).
+    pub cam_pitch: f64
+    /// Camera entity `getRootVehicle()` X.
+    pub veh_x: f64
+    /// Camera entity `getRootVehicle()` Y.
+    pub veh_y: f64
+    /// Camera entity `getRootVehicle()` Z.
+    pub veh_z: f64
+
+    // --- ChunksModule ---
+    /// `true` when chunk-render telemetry is present.
+    pub has_chunks: bool
+    /// `LevelExtractor.countRenderedSections()`.
+    pub rendered_sections: i32
+    /// `ViewArea.size()`.
+    pub total_sections: i32
+    /// `Minecraft.smartCull`.
+    pub smart_cull: bool
+    /// `true` when `SectionRenderDispatcher != null`.
+    pub has_section_dispatcher: bool
+    /// `SectionRenderDispatcher.getCompileQueueSize()`.
+    pub pending_chunks: i32
+    /// Pending GPU uploads (same as `getCompileQueueSize()` in upstream `26.3`/`26.4.1`).
+    pub pending_uploads: i32
+    /// `SectionRenderDispatcher.getFreeBufferCount()`.
+    pub available_buffers: i32
+    /// `ClientChunkCache.getMaxChunksCount()`.
+    pub client_chunk_cache_cap: i32
+    /// `ClientChunkCache.getLoadedChunksCount()`.
+    pub loaded_chunks_client: i32
+    /// `ServerChunkCache.getLoadedChunksCount()` (when integrated server is present).
+    pub loaded_chunks_server: Option<i32>
+    /// `ServerLevel.getForceLoadedChunks().size()` (`0` on remote client).
+    pub forceloaded_chunks: i32
+    /// `NaturalSpawner.SpawnState.getSpawnableChunkCount()`.
+    pub spawn_chunks: Option<i32>
+
+    // --- LocationModule ---
+    /// `Level.dimension().identifier()` (e.g. `"minecraft:overworld"`).
+    pub dimension_id: str
+    /// `Registries.BIOME` key at camera block pos (e.g. `"minecraft:plains"`).
+    pub biome_id: str
+    /// `true` when the client chunk at camera pos is loaded (`!clientChunk.isEmpty()`).
+    pub client_chunk_loaded: bool
+    /// `true` when client light values are valid.
+    pub has_client_light: bool
+    /// Client `getRawBrightness(pos, 0)`.
+    pub light_total: u8
+    /// Client `getBrightness(SKY, pos)`.
+    pub light_sky: u8
+    /// Client `getBrightness(BLOCK, pos)`.
+    pub light_block: u8
+    /// `true` when server light values are valid.
+    pub has_server_light: bool
+    /// Server sky light.
+    pub server_light_sky: u8
+    /// Server block light.
+    pub server_light_block: u8
+    /// Client heightmap entries (`sendToClient()`).
+    pub heightmaps_client: Vec<HeightmapEntry>
+    /// Integrated-server heightmap entries (`keepAfterWorldgen()`).
+    pub heightmaps_server: Vec<HeightmapEntry>
+    /// `true` when local difficulty is valid (inside build height).
+    pub has_local_difficulty: bool
+    /// `DifficultyInstance.getEffectiveDifficulty()`.
+    pub local_difficulty: f64
+    /// `DifficultyInstance.getSpecialMultiplier()`.
+    pub clamped_difficulty: f64
+    /// `true` when `overworld_clock_time` is valid.
+    pub has_clock_time: bool
+    /// `Level.getOverworldClockTime()`.
+    pub overworld_clock_time: i64
+    /// Slime chunk status (`Unknown` on remote servers).
+    pub slime_chunk: SlimeStatus
+
+    // --- EntityModule ---
+    /// `true` when entity/particle render stats are present.
+    pub has_entities: bool
+    /// `ParticleEngine.countParticles()`.
+    pub particles_str: str
+    /// `levelRenderState.entityRenderStates.size()`.
+    pub rendered_entities: i32
+    /// `ClientLevel.getEntityCount()`.
+    pub total_entities: i32
+    /// `true` when integrated-server `SpawnState` mob-category counts are present.
+    pub has_mob_counts: bool
+    /// Counts for the 8 `MobCategory` entries in exact `26.4.1` enum order.
+    pub mob_counts: [i32; 8]
+
+    // --- SoundModule ---
+    /// `true` when sound-engine channel counts are present.
+    pub has_sounds: bool
+    /// Static (regular) sound channels currently playing.
+    pub sounds_playing: i32
+    /// Static sound channel pool maximum.
+    pub sounds_max: i32
+    /// Streaming (ambient/music) sound channels currently playing.
+    pub ambient_playing: i32
+    /// Streaming sound channel pool maximum.
+    pub ambient_max: i32
+    /// `LocalPlayer.getCurrentMood()` in `0.0..=1.0`, if player exists.
+    pub mood: Option<f64>
+
+    // --- HelpModule ---
+    /// `true` when debug chart visibility flags are known.
+    pub has_help_state: bool
+    /// `DebugScreenOverlay.showProfilerChart()`.
+    pub show_profiler_chart: bool
+    /// `DebugScreenOverlay.showFpsCharts()`.
+    pub show_fps_charts: bool
+    /// `DebugScreenOverlay.showNetworkCharts()`.
+    pub show_network_charts: bool
+
+    // --- SystemModule ---
+    /// Local wall-clock time (`LocalDateTime.now()`).
+    pub local_clock: Option<LocalClock>
+    /// `System.getProperty("java.version")`.
+    pub java_version: str
+    /// `true` when JVM memory stats are present (`mem_max_bytes > 0`).
+    pub has_memory: bool
+    /// `Runtime.maxMemory()`.
+    pub mem_max_bytes: u64
+    /// `Runtime.totalMemory()`.
+    pub mem_total_bytes: u64
+    /// `Runtime.freeMemory()`.
+    pub mem_free_bytes: u64
+    /// Sum of `GarbageCollectorMXBean.getCollectionCount()`.
+    pub gc_collection_count: u64
+    /// `DebugEntrySystemSpecs.getCpuInfo()`.
+    pub cpu_info: str
+    /// `true` when window dimensions and GPU vendor are present.
+    pub has_display: bool
+    /// `Window.getWidth()`.
+    pub window_w: i32
+    /// `Window.getHeight()`.
+    pub window_h: i32
+    /// `DeviceInfo.vendorName()`.
+    pub gpu_vendor: str
+    /// `DeviceInfo.name()`.
+    pub gpu_name: str
+    /// `true` when `gpu_utilization_pct` was queried.
+    pub has_gpu_util: bool
+    /// `Minecraft.getGpuUtilization()` (`<= 0.0` formats as `"N/A"`, `> 100.0` as red `"100%"`).
+    pub gpu_utilization_pct: f64
+    /// `DeviceInfo.backendName()` (e.g. `"Vulkan"`, `"Metal"`).
+    pub graphics_api: str
+    /// `DeviceInfo.driverInfo()`.
+    pub gpu_driver: str
+
+    // --- TargetModule ---
+    /// Targeted block within 20 blocks (`.None` on miss or when `reduced_debug`).
+    pub target_block: Option<TargetBlockInfo>
+    /// Targeted fluid within 20 blocks (`.None` on miss or when `reduced_debug`).
+    pub target_fluid: Option<TargetFluidInfo>
+    /// Targeted crosshair entity (`.None` on miss or when `reduced_debug`).
+    pub target_entity: Option<TargetEntityInfo>
+
+    // --- MiscLeft / MiscRight ---
+    /// Extra left-column lines (including non-vanilla `DEBUG_SCREEN_ENTRY` lines/facts).
+    pub misc_left: Vec<MiscEntryLine>
+    /// Extra right-column lines (including non-vanilla `DEBUG_SCREEN_ENTRY` lines/facts).
+    pub misc_right: Vec<MiscEntryLine>
+}
+
+/// Returns an empty `DebugSnapshot` with every optional field marked absent.
+pub fn DebugSnapshot.empty() -> DebugSnapshot {
+    DebugSnapshot {
+        in_level: false
+        reduced_debug: false
+        game_time: 0i64
+        mc_version_name: ""
+        launched_version: ""
+        client_brand: ""
+        has_fps: false
+        fps: 0i32
+        framerate_limit: UNLIMITED_FRAMERATE_CUTOFF
+        vsync: false
+        has_graphics: false
+        render_distance: 0i32
+        graphics_preset: ""
+        clouds: .Fancy
+        biome_blend_radius: 0i32
+        post_effects: Vec.new<str>()
+        has_integrated_server: false
+        server_brand: ""
+        smoothed_tick_ms: 0.0f64
+        has_connection: false
+        avg_packets_sent: 0.0f64
+        avg_packets_received: 0.0f64
+        tick_status: .Normal
+        has_camera: false
+        cam_x: 0.0f64
+        cam_y: 0.0f64
+        cam_z: 0.0f64
+        cam_yaw: 0.0f64
+        cam_pitch: 0.0f64
+        veh_x: 0.0f64
+        veh_y: 0.0f64
+        veh_z: 0.0f64
+        has_chunks: false
+        rendered_sections: 0i32
+        total_sections: 0i32
+        smart_cull: false
+        has_section_dispatcher: false
+        pending_chunks: 0i32
+        pending_uploads: 0i32
+        available_buffers: 0i32
+        client_chunk_cache_cap: 0i32
+        loaded_chunks_client: 0i32
+        loaded_chunks_server: .None
+        forceloaded_chunks: 0i32
+        spawn_chunks: .None
+        dimension_id: ""
+        biome_id: ""
+        client_chunk_loaded: false
+        has_client_light: false
+        light_total: 0u8
+        light_sky: 0u8
+        light_block: 0u8
+        has_server_light: false
+        server_light_sky: 0u8
+        server_light_block: 0u8
+        heightmaps_client: Vec.new<HeightmapEntry>()
+        heightmaps_server: Vec.new<HeightmapEntry>()
+        has_local_difficulty: false
+        local_difficulty: 0.0f64
+        clamped_difficulty: 0.0f64
+        has_clock_time: false
+        overworld_clock_time: 0i64
+        slime_chunk: .Unknown
+        has_entities: false
+        particles_str: ""
+        rendered_entities: 0i32
+        total_entities: 0i32
+        has_mob_counts: false
+        mob_counts: [0i32; 8]
+        has_sounds: false
+        sounds_playing: 0i32
+        sounds_max: 0i32
+        ambient_playing: 0i32
+        ambient_max: 0i32
+        mood: .None
+        has_help_state: false
+        show_profiler_chart: false
+        show_fps_charts: false
+        show_network_charts: false
+        local_clock: .None
+        java_version: ""
+        has_memory: false
+        mem_max_bytes: 0u64
+        mem_total_bytes: 0u64
+        mem_free_bytes: 0u64
+        gc_collection_count: 0u64
+        cpu_info: ""
+        has_display: false
+        window_w: 0i32
+        window_h: 0i32
+        gpu_vendor: ""
+        gpu_name: ""
+        has_gpu_util: false
+        gpu_utilization_pct: 0.0f64
+        graphics_api: ""
+        gpu_driver: ""
+        target_block: .None
+        target_fluid: .None
+        target_entity: .None
+        misc_left: Vec.new<MiscEntryLine>()
+        misc_right: Vec.new<MiscEntryLine>()
+    }
+}
