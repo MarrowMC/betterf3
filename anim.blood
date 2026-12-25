@@ -396,7 +396,7 @@ pub fn compute_line_plate(
     anim_enabled: bool,
     x_pos: i32,
 ) -> LinePlate {
-    let sc_d: f64 = clamp_f64_finite(font_scale, MIN_FONT_SCALE, MAX_FONT_SCALE, 1.0f64)
+    let sc_d: f64 = clamp_f64_finite(font_scale, 0.05f64, 4.0f64, 1.0f64)
     let sc: f32 = sc_d.to_f32()
     let sw: f32 = if std.f32.is_finite(screen_w) && screen_w > 0.0f32 { screen_w } else { 0.0f32 }
     let tw: f32 = if std.f32.is_finite(text_w_unscaled) && text_w_unscaled > 0.0f32 {

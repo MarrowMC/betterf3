@@ -4,47 +4,49 @@ An **unofficial, clean-room Marrow port** of [TreyRuffy/BetterF3](https://github
 
 > Not made by, endorsed by, or affiliated with `cominixo`, `TreyRuffy`, or Mojang Studios.
 
-![BetterF3 Config GUI on standalone Minecraft 26.4.1](docs/cover.webp)
+![BetterF3 live debug HUD on standalone Minecraft 26.4.1](docs/cover.webp)
 
-## Status: Blocked on Marrow Core (`v0.0.1` Held)
+## Features
 
-This repository is under active porting and is **not yet tagged `v0.0.1`**. See [`PARITY.md`](PARITY.md) for the full row-by-row manifest.
+- **All 15 customizable F3 modules:** `Minecraft`, `FPS`, `Graphics`, `Server`, `Coordinates`, `Chunks`, `Location`, `Entities`, `Sounds`, `Help`, `Misc Left`, `Misc Right`, `System` (including Renderpearl Vulkan/Metal backend, JVM memory/allocation rate, and `LocalDateTime` formatting), `Targeted` (20-block block, fluid, and entity inspection with state properties and `#tags`, including MC `26.4.1` `entity_tags`), and `Separator` (`1..20` blank lines).
+- **Clean vanilla integration:** Replaces vanilla F3's left and right text columns inside Minecraft's debug stratum with zero double-drawing. Preserves `F3 + 1/2/3/4` charts, custom renderers, `ALWAYS_ON` entries when F3 is closed, and other mods' `DEBUG_SCREEN_ENTRY` lines and facts.
+- **Visual polish and HUD control:** Smooth slide-in/slide-out animations (`animationSpeed` `1.0..3.0`), fractional `fontScale` (`0.1..2.0`, honoring `Options.debugGuiScale`), custom ARGB `background_color`, `shadow_text`, `space_modules`, `auto_start`, `always_show_profiler` / `always_show_tps` / `always_show_ping`, `hide_bossbar`, `hide_sidebar`, non-destructive `hide_debug_crosshair`, and `disable_mod` to restore vanilla F3 immediately.
+- **Strict `reducedDebugInfo` compliance:** Both Marrow's host layer and BetterF3 redact coordinates, region file, velocity, location, biome, light, heightmaps, local difficulty, slime chunk, mob counts, sound/mood, targeted block/fluid/entity, and restricted third-party entries, while keeping in-chunk relative coordinates (`0..15`).
+- **5 native Minecraft config screens:** `ModConfigScreen`, `GeneralOptionsScreen`, `ModulesScreen` (with live F3 preview behind the panel, pixel-art reorder arrows, add, and delete), `EditModulesScreen` (live sample strip, editable hex fields, RGB/ARGB swatches with alpha checkerboard, inline 16-color Minecraft palette, and per-line toggles), and `AddModuleScreen`, with two-step `Escape`.
+- **108 translations:** Bundles all 108 upstream locale files (`25,272` entries) with live active-locale switching.
 
-- **Working and live-verified on Minecraft `26.4.1` (`marrow 0.3.6`):**
-  - All 5 native Minecraft-styled configuration screens (`ModConfigScreen`, `GeneralOptionsScreen`, `ModulesScreen`, `EditModulesScreen`, `AddModuleScreen`) built with `kit_vanilla`.
-  - Live RGB and ARGB (checkerboard alpha) color swatches, editable hex fields with validation, inline 16-color Minecraft preset palette, and per-field reset buttons.
-  - Module reordering (pixel-art up/down arrows), adding, deleting, enabling/disabling, module-specific options (`empty_lines`, `memory_color_toggle`, `time_format`, custom colors), and per-line toggles.
-  - Two-step `Escape` (blurs focused text input, closes open palette, navigates back, then closes) and zero ghost screens across world loads.
-  - `/betterf3` client commands and fail-closed `config/betterf3.bcfg` persistence (plus upstream `betterf3.json` and legacy `modules` format parsing).
-  - All 108 upstream translation files (`25,272` localization entries) and the upstream icon.
-- **Implemented and unit-tested, awaiting Marrow core primitives (`GAP-BF3-01`..`GAP-BF3-08`):**
-  - All 15 F3 module formatters (`Minecraft`, `FPS`, `Graphics`, `Server`, `Coordinates`, `Chunks`, `Location`, `Entities`, `Sounds`, `Help`, `Misc Left`, `Misc Right`, `System`, `Targeted`, `Separator`).
-  - Strict `reducedDebugInfo` redaction, slide-in/slide-out animations, GC-aware allocation-rate tracking, velocity tracking, exact vanilla slime-chunk LCG, dirty-flag caching with 250 ms static-module throttling, and `render_debug_column`.
-  - Live F3 replacement is intentionally **not** drawn yet so the mod never overlaps unsuppressed vanilla F3 text or shows fabricated telemetry.
+See [`PARITY.md`](PARITY.md) for the complete parity manifest.
 
-## Client Commands
+## Shortcuts and Commands
 
-- `/betterf3` or `/betterf3 config`: open the BetterF3 config menu.
-- `/betterf3 general`: open General Settings directly.
-- `/betterf3 left` / `/betterf3 right`: open the Left or Right Modules list directly.
-- `/betterf3 reload`: reload `config/betterf3.bcfg`.
-- `/betterf3 reset`: reset all options and module lists to upstream defaults and save.
+- **`F3 + M`:** Open the BetterF3 config menu (works even while `Disable Mod` is enabled, and honors rebound debug-modifier keys).
+- **`F3 + F` / `F3 + Shift + F`:** Cycle render distance (`2..32`) with local `[Debug]:` chat feedback.
+- **`F3 + Ctrl + F` / `F3 + Ctrl + Shift + F`:** Cycle simulation distance (`5..32`) with local `[Debug]:` chat feedback.
+- **`/betterf3` or `/betterf3 config`:** Open the BetterF3 config menu.
+- **`/betterf3 general` | `left` | `right`:** Jump directly to General Settings, Left Modules, or Right Modules.
+- **`/betterf3 reload` | `reset`:** Reload `config/betterf3.bcfg` or reset all settings to upstream defaults.
 
-(`F3 + M`, `F3 + F`, and `F3 + Ctrl + F` will be wired once Marrow exposes a `KeyboardHandler.handleDebugKeys` hook.)
+All vanilla `F3 + <key>` shortcuts (`F3 + 1/2/3/4`, `B`, `G`, `H`, `Q`, `F6`, etc.) pass through unchanged.
+
+## Compatibility
+
+- **Minecraft:** `26.4.1` (client-only, standalone vanilla).
+- **Marrow:** `v0.3.8+` (post-`v0.3.7` `259ac118+`, `SDK_SCHEMA_HASH = 0xC445AA1F434E8AB4`, `HOOK_HUD_PHASE` and `HOOK_DEBUG_KEY`).
+- **Capabilities:** `WorldRead`, `Input`, `Hud`, `Assets`, `Save` (no `Fs`, `Process`, `Net`, or `WorldWrite`).
 
 ## Configuration
 
 Settings persist to `<gameDir>/config/betterf3.bcfg`:
 
 - All 15 `general.*` keys (`disable_mod`, `auto_start`, `space_modules`, `shadow_text`, `animations`, `animationSpeed`, `fontScale`, `background_color`, `hide_debug_crosshair`, `hide_sidebar`, `hide_bossbar`, `always_show_profiler`, `always_show_tps`, `always_show_ping`, `performance_optimizations`).
-- `modules_left` and `modules_right` as compact JSON arrays using upstream `ModConfigFile` field names.
+- `modules_left` and `modules_right` as compact JSON arrays using upstream `ModConfigFile` field names (legacy `modules` + `modules_*_order` documents are also supported by the JSON decoder).
 
 ## Development
 
 ```sh
 marrow test . --sdk <marrow-sdk-dir> --db <private-temp-db>
 marrow check . --strict-wiring
-marrow fuse --compile . -o betterf3.clot --mc 26.4.1 --sdk <marrow-sdk-dir> --no-export-content --no-vessel-patches
+marrow fuse --compile . -o betterf3.clot --mc 26.4.1 --sdk <marrow-sdk-dir> --no-export-content --no-vessel-patches --release
 ```
 
 ## License and Credits

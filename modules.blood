@@ -312,7 +312,8 @@ priv fn fmt_fps(mut out: Vec<StyledLine>, cfg: ModuleConfig, snap: DebugSnapshot
         return
     }
     let fps_s: str = "${snap.fps}"
-    let limit_s: str = if snap.framerate_limit == UNLIMITED_FRAMERATE_CUTOFF {
+    let cutoff: i32 = if snap.unlimited_fps_cutoff > 0i32 { snap.unlimited_fps_cutoff } else { UNLIMITED_FRAMERATE_CUTOFF }
+    let limit_s: str = if snap.framerate_limit == cutoff {
         loc.get("text.betterf3.line.fps.unlimited")
     } else {
         "${snap.framerate_limit}"
@@ -431,9 +432,9 @@ priv fn fmt_coords(
         push_coords_line(mut out, loc, lbl, "${bx}", "${by}", "${bz}", cfg.name_color, cfg.color_a, cfg.color_b, cfg.color_c)
     }
     if cfg.line_visible(2u32, red) {
-        let rx: i32 = bx & 15i32
-        let ry: i32 = by & 15i32
-        let rz: i32 = bz & 15i32
+        let rx: i32 = if snap.has_chunk_rel { (snap.chunk_rel_x & 15u8).to_i32() } else { bx & 15i32 }
+        let ry: i32 = if snap.has_chunk_rel { (snap.chunk_rel_y & 15u8).to_i32() } else { by & 15i32 }
+        let rz: i32 = if snap.has_chunk_rel { (snap.chunk_rel_z & 15u8).to_i32() } else { bz & 15i32 }
         let lbl: StyledLine = StyledLine.single(loc.get("text.betterf3.line.chunk_relative_coords"), cfg.name_color)
         push_coords_line(mut out, loc, lbl, "${rx}", "${ry}", "${rz}", cfg.name_color, cfg.color_a, cfg.color_b, cfg.color_c)
     }
@@ -492,7 +493,7 @@ priv fn fmt_chunks(mut out: Vec<StyledLine>, cfg: ModuleConfig, snap: DebugSnaps
             push_kv_line(mut out, loc, "available_buffers", "${snap.available_buffers}", cfg.name_color, cfg.value_color)
         }
     }
-    if cfg.line_visible(5u32, red) {
+    if cfg.line_visible(5u32, red) && !(red && snap.client_chunk_cache_cap <= 0i32) {
         push_kv_line(mut out, loc, "client_chunk_cache", "${snap.client_chunk_cache_cap}", cfg.name_color, cfg.value_color)
     }
     if cfg.line_visible(6u32, red) {
@@ -964,6 +965,11 @@ pub fn module_state_hash(cfg: ModuleConfig, snap: DebugSnapshot, vel: VelocitySa
         },
         .Coords => {
             h = fnv_mix_u64(h, if snap.has_camera { 1u64 } else { 0u64 })
+            h = fnv_mix_u64(h, if snap.has_chunk_rel {
+                1u64 | (snap.chunk_rel_x.to_u64() << 8u64) | (snap.chunk_rel_y.to_u64() << 16u64) | (snap.chunk_rel_z.to_u64() << 24u64)
+            } else {
+                0u64
+            })
             h = fnv_mix_u64(h, i64_low_u32(round_f64_to_i64(snap.cam_x * 1000.0f64)).to_u64())
             h = fnv_mix_u64(h, i64_low_u32(round_f64_to_i64(snap.cam_y * 100000.0f64)).to_u64())
             h = fnv_mix_u64(h, i64_low_u32(round_f64_to_i64(snap.cam_z * 1000.0f64)).to_u64())
@@ -1285,15 +1291,17 @@ pub fn build_column_lines(
     out
 }
 
-/// Measures the unscaled (`scale = 1.0`) width of a `StyledLine` by summing plain spans
-/// (avoiding `OP_UI_MEASURE_TEXT`'s `GLYPH_FLAG_RICH` bug).
+/// Measures the unscaled (`scale = 1.0`) width of a `StyledLine` by summing its spans
+/// with exact `GLYPH_FLAG_BOLD` / `GLYPH_FLAG_ITALIC` flags.
 pub fn measure_styled_line_unscaled(line: StyledLine) -> f32 needs { marrow.Ui } {
     let total: f32 = 0.0f32
     let i: u64 = 0u64
     while i < line.spans.len() {
         let sp: TextSpan = line.spans[i].clone()
         if sp.text.len() > 0u64 {
-            let w: f32 = marrow.Ui.measure_text(sp.text, 0u8, 1.0f32, 0u8)
+            let fl: u8 = (if sp.bold { marrow.GLYPH_FLAG_BOLD } else { 0u8 })
+                | (if sp.italic { marrow.GLYPH_FLAG_ITALIC } else { 0u8 })
+            let w: f32 = marrow.Ui.measure_text(sp.text, 0u8, 1.0f32, fl)
             if std.f32.is_finite(w) && w > 0.0f32 {
                 total += w
             }
@@ -1303,8 +1311,7 @@ pub fn measure_styled_line_unscaled(line: StyledLine) -> f32 needs { marrow.Ui }
     total
 }
 
-/// Renders one column of `StyledLine`s with sharp `0px` ARGB translucent background plates
-/// and per-span 24-bit RGB text, matching upstream `DebugRenderer.drawLeftText` / `drawRightText`.
+/// Renders one column of `StyledLine`s at `general.font_scale` using per-span 24-bit RGB runs.
 /// Returns the number of non-empty lines drawn.
 pub fn render_debug_column(
     lines: [StyledLine],
@@ -1314,6 +1321,24 @@ pub fn render_debug_column(
     anim: AnimState,
 ) -> u32 needs { marrow.Ui } {
     let sc_d: f64 = clamp_f64_finite(general.font_scale, MIN_FONT_SCALE, MAX_FONT_SCALE, 1.0f64)
+    render_debug_column_scaled(lines, side, screen_w, sc_d, general, anim, false)
+}
+
+/// Renders one column of `StyledLine`s with sharp `0px` ARGB translucent background plates
+/// and 24-bit RGB text at `eff_scale` (combining `fontScale` and `debugGuiScale / guiScale`).
+/// When `use_rich_hex` is `true` (for `HOOK_HUD_PHASE`), emits one `§#RRGGBB`-encoded
+/// `Ui.glyph_run` per line so vanilla `Font` lays out every colored span in a single draw.
+/// Returns the number of non-empty lines drawn.
+pub fn render_debug_column_scaled(
+    lines: [StyledLine],
+    side: Position,
+    screen_w: f32,
+    eff_scale: f64,
+    general: GeneralOptions,
+    anim: AnimState,
+    use_rich_hex: bool,
+) -> u32 needs { marrow.Ui } {
+    let sc_d: f64 = clamp_f64_finite(eff_scale, 0.05f64, 4.0f64, 1.0f64)
     let sc: f32 = sc_d.to_f32()
     let bg_rgba: u32 = argb_to_rgba(general.background_color)
     let draw_bg: bool = (bg_rgba & 0xFFu32) != 0u32
@@ -1345,28 +1370,35 @@ pub fn render_debug_column(
         i += 1u64
     }
 
-    // Pass 2: colored text spans.
+    // Pass 2: colored text lines.
     let drawn: u32 = 0u32
     let j: u64 = 0u64
     while j < lines.len() {
         let w: f32 = widths[j]
         if w > 0.0f32 {
             let plate: LinePlate = compute_line_plate(screen_w, sc_d, j, w, side, general.animations, anim.x_pos)
-            let pen_x: f32 = plate.text_x
-            let si: u64 = 0u64
-            while si < lines[j].spans.len() {
-                let sp: TextSpan = lines[j].spans[si].clone()
-                if sp.text.len() > 0u64 {
-                    let fl: u8 = base_flags
-                        | (if sp.bold { marrow.GLYPH_FLAG_BOLD } else { 0u8 })
-                        | (if sp.italic { marrow.GLYPH_FLAG_ITALIC } else { 0u8 })
-                    marrow.Ui.glyph_run(prefix, sp.text, pen_x, plate.text_y, 0u8, sc, rgb_to_rgba(sp.rgb), fl)
-                    let sw: f32 = marrow.Ui.measure_text(sp.text, 0u8, 1.0f32, 0u8)
-                    if std.f32.is_finite(sw) && sw > 0.0f32 {
-                        pen_x += sw * sc
+            if use_rich_hex {
+                let rich: str = lines[j].to_rich_hex()
+                marrow.Ui.glyph_run(
+                    prefix, rich, plate.text_x, plate.text_y, 0u8, sc,
+                    rgb_to_rgba(COLOR_DEFAULT_TEXT), base_flags | marrow.GLYPH_FLAG_RICH,
+                )
+            } else {
+                let pen_x: f32 = plate.text_x
+                let si: u64 = 0u64
+                while si < lines[j].spans.len() {
+                    let sp: TextSpan = lines[j].spans[si].clone()
+                    if sp.text.len() > 0u64 {
+                        let sfl: u8 = (if sp.bold { marrow.GLYPH_FLAG_BOLD } else { 0u8 })
+                            | (if sp.italic { marrow.GLYPH_FLAG_ITALIC } else { 0u8 })
+                        marrow.Ui.glyph_run(prefix, sp.text, pen_x, plate.text_y, 0u8, sc, rgb_to_rgba(sp.rgb), base_flags | sfl)
+                        let sw: f32 = marrow.Ui.measure_text(sp.text, 0u8, 1.0f32, sfl)
+                        if std.f32.is_finite(sw) && sw > 0.0f32 {
+                            pen_x += sw * sc
+                        }
                     }
+                    si += 1u64
                 }
-                si += 1u64
             }
             drawn += 1u32
         }

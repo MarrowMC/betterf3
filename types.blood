@@ -865,6 +865,40 @@ pub fn StyledLine.plain_text(line: StyledLine) -> str {
     bytes_to_str_lossless(out)
 }
 
+/// Encodes all spans into a single `§#RRGGBB` rich-text string for native
+/// `GuiGraphicsExtractor` replay during `HOOK_HUD_PHASE` (exact vanilla `Font`
+/// advances between 24-bit RGB spans and 1 `MHP1` command per line).
+pub fn StyledLine.to_rich_hex(line: StyledLine) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64)
+    let i: u64 = 0u64
+    while i < line.spans.len() {
+        if line.spans[i].text.len() > 0u64 {
+            let rgb: u32 = mask_rgb(line.spans[i].rgb)
+            out.push_byte(0xC2u8)
+            out.push_byte(0xA7u8)
+            out.push_byte('#')
+            let shift: i32 = 20i32
+            while shift >= 0i32 {
+                out.push_byte(hex_digit_upper(rgb >> shift.to_u32()))
+                shift -= 4i32
+            }
+            if line.spans[i].bold {
+                out.push_byte(0xC2u8)
+                out.push_byte(0xA7u8)
+                out.push_byte('l')
+            }
+            if line.spans[i].italic {
+                out.push_byte(0xC2u8)
+                out.push_byte(0xA7u8)
+                out.push_byte('o')
+            }
+            out.push_str(line.spans[i].text)
+        }
+        i += 1u64
+    }
+    bytes_to_str_lossless(out)
+}
+
 /// Parses legacy Minecraft section-sign (`U+00A7`, UTF-8 `0xC2 0xA7`) formatting codes into
 /// plain `TextSpan`s so rendering and measurement never pass raw formatting bytes to `Ui.measure_text`.
 pub fn parse_legacy_spans(raw: str, default_rgb: u32) -> StyledLine {
@@ -1126,6 +1160,8 @@ pub struct DebugSnapshot {
     pub fps: i32
     /// `Options.framerateLimit().get()` (`260` = unlimited).
     pub framerate_limit: i32
+    /// `Options.UNLIMITED_FRAMERATE_CUTOFF` (`260`).
+    pub unlimited_fps_cutoff: i32
     /// `Options.enableVsync().get()`.
     pub vsync: bool
 
@@ -1178,6 +1214,14 @@ pub struct DebugSnapshot {
     pub veh_y: f64
     /// Camera entity `getRootVehicle()` Z.
     pub veh_z: f64
+    /// `true` when host-supplied in-chunk relative block coordinates are valid (preserved under `reducedDebugInfo`).
+    pub has_chunk_rel: bool
+    /// In-chunk relative block X (`0..=15`).
+    pub chunk_rel_x: u8
+    /// In-chunk relative block Y (`0..=15`).
+    pub chunk_rel_y: u8
+    /// In-chunk relative block Z (`0..=15`).
+    pub chunk_rel_z: u8
 
     // --- ChunksModule ---
     /// `true` when chunk-render telemetry is present.
@@ -1346,6 +1390,7 @@ pub fn DebugSnapshot.empty() -> DebugSnapshot {
         has_fps: false
         fps: 0i32
         framerate_limit: UNLIMITED_FRAMERATE_CUTOFF
+        unlimited_fps_cutoff: UNLIMITED_FRAMERATE_CUTOFF
         vsync: false
         has_graphics: false
         render_distance: 0i32
@@ -1369,6 +1414,10 @@ pub fn DebugSnapshot.empty() -> DebugSnapshot {
         veh_x: 0.0f64
         veh_y: 0.0f64
         veh_z: 0.0f64
+        has_chunk_rel: false
+        chunk_rel_x: 0u8
+        chunk_rel_y: 0u8
+        chunk_rel_z: 0u8
         has_chunks: false
         rendered_sections: 0i32
         total_sections: 0i32
