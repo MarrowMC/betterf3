@@ -4,8 +4,8 @@
 - **Upstream:** `https://github.com/TreyRuffy/BetterF3`
 - **Pinned Branch / Tag / SHA:** `architectury/26.3` (`v20.0.0`), `d7c9ba60bad11e68dbfb7f1a210bb2c74e4bcc2f` (2026-10-04)
 - **Upstream License:** `MIT` (`LICENSE.txt` blob SHA `472970904e84d545e33ad05e7b0c320c6eaeefb2`)
-- **Target:** Standalone vanilla Minecraft `26.4.1` on Marrow (`snap-259ac118`, `marrow 0.3.7` post-release `259ac118+` / `v0.3.8`, `SDK_SCHEMA_HASH = 0xC445AA1F434E8AB4`, `sdk: "^0.3.7"`)
-- **Overall Status:** `SHIPPED` (`v0.0.1` pre-release: `55` done, `0` remaining, `0` blocked, `1` optional N/A follow-up)
+- **Target:** Standalone vanilla Minecraft `26.4.1` on Marrow `v0.3.9` (`snap-40b25370`, `SDK_SCHEMA_HASH = 0x4300B5E946B6B30F`, `sdk: "^0.3.8"`)
+- **Overall Status:** `SHIPPED` (`v0.0.2` pre-release: `56` done, `0` remaining, `0` blocked, `0` N/A)
 
 ## Summary by Surface
 
@@ -23,10 +23,9 @@
 | 10 | Client Commands | 0 (1 port bonus) | 1 | 0 | 0 | 0 |
 | 11 | Localization (`assets/betterf3/lang/*.json`) | 108 files (234 keys) | 1 | 0 | 0 | 0 |
 | 12 | Textures / Icons | 1 | 1 | 0 | 0 | 0 |
-| 13 | Cross-Mod Interop (optional Mod Menu) | 1 (optional) | 0 | 0 | 0 | 1 |
+| 13 | Cross-Mod Interop (Mod Menu) | 1 (optional) | 1 | 0 | 0 | 0 |
 | 14 | Security & Fair-Play Invariants | 5 | 5 | 0 | 0 | 0 |
 
-*Note on optional `v0.0.2` polish:* Upstream BetterF3 declares no slash command (`F3 + M` is the primary in-game entrypoint, wired live via `HOOK_DEBUG_KEY`) and lists Mod Menu as an optional `recommends`. Once Marrow's Pillar C1 lands mod-declared Brigadier client-command tab-complete and a standard Mod Menu `config_screen` entrypoint, `betterf3` will wire both in a `v0.0.2` follow-up (the `/betterf3` command itself already works live via `HOOK_CLIENT_COMMAND`).
 
 ## 1. F3 Debug HUD Overlay, Animation, and Rendering
 
@@ -102,10 +101,10 @@ Default right order (4): `system`, `miscright`, `empty`, `target`.
 | `KEY-02` | `F3 + F` (+ Shift) | Cycles `Options.renderDistance` (`2..=32`) via `Ui.client_option_int_get/set` with local `[Debug]: Render Distance: N` chat feedback (`CLIENT_MSG_DEBUG`) | `done` |
 | `KEY-03` | `F3 + Ctrl + F` (+ Shift) | Cycles `Options.simulationDistance` (`5..=32`) via `Ui.client_option_int_get/set` with local `[Debug]: Simulation Distance: N` chat feedback (`CLIENT_MSG_DEBUG`) | `done` |
 | `KEY-04` | Preserve vanilla `F3 + <key>` | `classify_debug_key` returns `.PassThrough` for `B`, `G`, `H`, `Q`, `1..3`, `F6`, and all other keys (`F3+1` and `F3+2` verified live) | `done` |
-| `CMD-01` | `/betterf3` client command | Port convenience command `/betterf3 [config\|general\|left\|right\|reload\|reset]` via `HOOK_CLIENT_COMMAND` with local `CLIENT_MSG_DEBUG` feedback on `reload`/`reset` (optional Brigadier tab-complete planned for `v0.0.2` once Pillar C1 lands) | `done` |
+| `CMD-01` | `/betterf3` client command | Port convenience command `/betterf3 [config\|general\|left\|right\|reload\|reset]` via `HOOK_CLIENT_COMMAND` + declarative `commands:` Brigadier tab-complete and local `CLIENT_MSG_DEBUG` feedback on `reload`/`reset` | `done` |
 | `LOC-01` | 108 upstream translations | All 108 `assets/betterf3/lang/*.json` packed into `.clot` `LOCALIZATION` (25,272 `MLC2` entries), active-locale `Assets.localize` refreshed via `load_hud_locale_overrides` (143 HUD keys) + 234-key `en_us_fallback` | `done` |
 | `AST-01` | Mod icon | `assets/betterf3/icon.png` (`@Nirewen`, MIT; zero Mojang art) | `done` |
-| `INT-01` | Mod Menu config-screen entrypoint | Optional upstream `recommends` (Fabric Mod Menu / NeoForge `IConfigScreenFactory`); replaced on standalone Marrow by `F3 + M` and `/betterf3`. Will wire `CONFIG_SCREEN_ID = 0x4246` in `v0.0.2` once Marrow's standard Mod Menu entrypoint lands | `n/a` (optional `v0.0.2`) |
+| `INT-01` | Mod Menu config-screen entrypoint | `MCAT` metadata (`has_config_screen: true`, `icon`, `description`, `homepage`, `issues`, `contributors`, `links`, `namespaces`) + `.ScreenLifecycle` (`SCREEN_EVENT_OPEN_CONFIG` -> `Ui.open_local_screen_ex` with `SCREEN_FLAG_ALLOW_OVER_MENU \| SCREEN_FLAG_PAUSE \| SCREEN_FLAG_MENU_BG`) returning cleanly to Mod Menu on Title Screen and Pause Menu | `done` |
 
 ## 6. Security and Fair-Play Invariants
 
@@ -117,7 +116,16 @@ Default right order (4): `system`, `miscright`, `empty`, `target`.
 | `SEC-04` | No session-state persistence, GUI/input leak, or leaked HUD suppression | `GuiState` never written to `.bcfg`; cleared on `on_world_load` and `on_shutdown`; `Ui.set_hud_suppress(0)` on `on_shutdown` and auto-cleared by runtime on disconnect/quarantine; verified across relaunch and `PauseScreen` | `done` |
 | `SEC-05` | Zero fabricated telemetry | `DebugSnapshot.empty()` emits zero lines for FPS, System, Chunks, Sound, Coords, and Target; host-redacted `client_chunks_max = 0` is omitted | `done` |
 
-## 7. Verification Receipts (`snap-259ac118`)
+## 7. Verification Receipts
+
+### `v0.0.2` (`snap-40b25370`, Marrow `v0.3.9`)
+
+- `marrow test`: `21/21` passed (`0` failed, `0` refused), including `sim_screen_lifecycle_modmenu_open_config_and_close` and `@budget(max_heap_allocs: 0)` on `on_screen_lifecycle`.
+- `marrow check --strict-wiring`: `0` violations, `0` cycles, `0` upward deps.
+- `marrow fuse --compile --release`: `0` warnings standalone (`565,248` B `BWIN`, `MCAT` `1,045` B, `MCMD` `155` B) and `0` warnings co-loaded with `modmenu` (`2` mods, `216` assets, `36,105` `mloc2`).
+- Live headless MC `26.4.1` E2E (`tests/e2e/05_modmenu_coload_720p.json`, `1280x720`, `guiScale: 2`, `modmenu` + `betterf3`, `--strict-input --strict-logs --require-runtime`, `0` traps, `0` quarantined): `70/70` passed.
+
+### `v0.0.1` (`snap-259ac118`)
 
 - `marrow test`: `20/20` passed (`0` failed, `0` refused), including `@budget(max_heap_allocs: 0)` across all 15 module kinds and idle `on_input`, `on_hud_2d`, `on_hud_phase`, and `on_debug_key`.
 - `marrow check --strict-wiring`: `0` violations, `0` cycles, `0` upward deps.

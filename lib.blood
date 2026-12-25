@@ -8,7 +8,7 @@ namespace betterf3
 pub const MOD_ID: str = "betterf3"
 
 /// Marrow port semantic version string.
-pub const MOD_VERSION: str = "0.0.1"
+pub const MOD_VERSION: str = "0.0.2"
 
 /// Upstream GitHub repository ported by this package.
 pub const UPSTREAM_REPO: str = "TreyRuffy/BetterF3"
