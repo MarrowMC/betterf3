@@ -1,21 +1,7 @@
 namespace betterf3
 
-// Marrow lifecycle, client-command, input, and HUD hook entrypoints for BetterF3.
-//
-// Core-first note (see `PARITY.md`):
-// - Wired live on `snap-f2ab81b0`: config load/save/reload (`config/betterf3.bcfg`),
-//   `/betterf3 [config|general|left|right|reload|reset]` client commands, and all
-//   5 interactive native `kit_vanilla` config screens (`ModConfigScreen`,
-//   `GeneralOptionsScreen`, `ModulesScreen`, `EditModulesScreen`, `AddModuleScreen`)
-//   with live RGB/ARGB swatches, 16-color palette picker, reordering, and two-step
-//   `Escape`.
-// - Implemented & unit-tested, intentionally NOT faked or drawn over unsuppressed
-//   vanilla F3 pending Marrow core primitives (`GAP-BF3-01`..`GAP-BF3-08`):
-//   live F3 debug overlay replacement (all 15 modules, slide-in/slide-out animation,
-//   `reducedDebugInfo` redaction, dirty-flag caching, `render_debug_column`),
-//   bossbar/sidebar/3D-crosshair suppression, `auto_start` and `always_show_*`
-//   charts, `F3 + M` / `F3 + F` / `F3 + Ctrl + F` (`KeyboardHandler.handleDebugKeys`),
-//   and Mod Menu config-screen entrypoint.
+// Marrow lifecycle, client-command, debug-key (`F3+<key>`), input, HUD-phase
+// (live F3 overlay replacement), and HUD-2D (config GUI) hook entrypoints.
 
 /// Parsed client-side `/betterf3` command.
 @derive(Copy, Eq)
@@ -61,8 +47,128 @@ pub fn parse_client_command(raw: str) -> ClientCommand {
     }
 }
 
+priv fn refresh_locale_if_changed(mut st: LiveState, now_ms: u64) needs { marrow.Assets } {
+    let next_h: u64 = load_hud_locale_overrides(mut st.locale)
+    st.last_locale_check_ms = now_ms
+    if next_h != st.locale_hash {
+        st.locale_hash = next_h
+        st.mark_all_dirty()
+    }
+}
+
+/// Synchronizes `auto_start`, `always_show_*` charts, `AnimState` open/close edges,
+/// and `Ui.set_hud_suppress` against the live `DebugOverlayState`.
+/// Returns the (possibly refreshed) `DebugOverlayState`.
+priv fn sync_debug_overlay(mut st: LiveState) -> Option<marrow.DebugOverlayState> needs { marrow.Ui } {
+    let .Some(ov0) = marrow.Ui.debug_overlay_state() else {
+        return .None
+    }
+    let ov: marrow.DebugOverlayState = ov0
+    let g: GeneralOptions = st.config.general
+    let in_level: bool = (ov.flags & marrow.DEBUG_STATE_IN_LEVEL) != 0u32
+    let load_done: bool = (ov.flags & marrow.DEBUG_STATE_GAME_LOAD_FINISHED) != 0u32
+
+    // 1. Handle DebugScreenOverlay.<init> / reset() for `auto_start`.
+    if !st.has_seen_reset_seq || ov.reset_seq != st.last_reset_seq {
+        if load_done || in_level {
+            st.has_seen_reset_seq = true
+            st.last_reset_seq = ov.reset_seq
+            if !g.disable_mod && g.auto_start {
+                let charts: u32 = compute_auto_chart_bits(g)
+                let mask: u32 = marrow.DEBUG_CTRL_OVERLAY_VISIBLE | charts
+                if marrow.Ui.debug_overlay_control(mask, mask) {
+                    if marrow.Ui.debug_overlay_state() is .Some(ov1) {
+                        ov = ov1
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Detect overlay open/close transitions for slide animation and `always_show_*` charts.
+    let host_vis: bool = (ov.flags & marrow.DEBUG_STATE_OVERLAY_VISIBLE) != 0u32
+    if host_vis != st.prev_host_overlay_visible {
+        st.prev_host_overlay_visible = host_vis
+        if !g.disable_mod {
+            if host_vis {
+                let charts: u32 = compute_auto_chart_bits(g)
+                if charts != 0u32 {
+                    if marrow.Ui.debug_overlay_control(charts, charts) {
+                        if marrow.Ui.debug_overlay_state() is .Some(ov2) {
+                            ov = ov2
+                        }
+                    }
+                }
+                let _ch: bool = st.anim.request_visible(true, g.animations)
+                st.mark_all_dirty()
+            } else {
+                let _ch: bool = st.anim.request_visible(false, g.animations)
+            }
+        } else {
+            let _ch: bool = st.anim.request_visible(false, false)
+        }
+    } else if g.disable_mod && (st.anim.visible || st.anim.closing) {
+        let _ch: bool = st.anim.request_visible(false, false)
+    } else if !g.disable_mod && host_vis && !st.anim.visible {
+        // Re-enabled mod while F3 is already open.
+        let _ch: bool = st.anim.request_visible(true, false)
+        st.mark_all_dirty()
+    }
+
+    // 3. Push per-mod HUD suppression mask whenever it changes (kept during slide-out).
+    let want_suppress: u32 = compute_hud_suppress_mask(g, host_vis || st.anim.closing)
+    if want_suppress != st.last_suppress_mask {
+        if marrow.Ui.set_hud_suppress(want_suppress) {
+            st.last_suppress_mask = want_suppress
+        }
+    }
+    .Some(ov)
+}
+
+/// Ensures F3 is toggled on when opening `ModConfigScreen` in-world (matching upstream
+/// `ModConfigScreen.init()`), so `ModulesScreen` previews live changes and closing shows F3.
+priv fn ensure_f3_open_for_config(mut st: LiveState) needs { marrow.Ui } {
+    if st.config.general.disable_mod {
+        return
+    }
+    if marrow.Ui.debug_overlay_state() is .Some(ov) {
+        let in_level: bool = (ov.flags & marrow.DEBUG_STATE_IN_LEVEL) != 0u32
+        let vis: bool = (ov.flags & marrow.DEBUG_STATE_OVERLAY_VISIBLE) != 0u32
+        if in_level && !vis {
+            let _ok: bool = marrow.Ui.debug_overlay_control(
+                marrow.DEBUG_CTRL_OVERLAY_VISIBLE,
+                marrow.DEBUG_CTRL_OVERLAY_VISIBLE,
+            )
+            let _synced: Option<marrow.DebugOverlayState> = sync_debug_overlay(mut st)
+        }
+    }
+}
+
+/// Attempts to open the BetterF3 config screen immediately, falling back to a short
+/// deferred `pending_open` if another screen is still dismissing.
+priv fn request_open_config(mut st: LiveState, page: GuiPage, side: Position) needs { marrow.Ui } {
+    if st.gui.open {
+        let cfg_copy: Config = st.config.clone()
+        st.gui.enter_open(cfg_copy, page, side)
+        st.gui.host_seen_open = true
+        return
+    }
+    if !marrow.Ui.gui_screen_open() && marrow.Ui.open_local_screen(CONFIG_SCREEN_ID) {
+        st.gui.pending_open = false
+        st.gui.pending_ticks = 0u8
+        let cfg_copy: Config = st.config.clone()
+        st.gui.enter_open(cfg_copy, page, side)
+        ensure_f3_open_for_config(mut st)
+    } else {
+        st.gui.pending_open = true
+        st.gui.pending_page = page
+        st.gui.pending_side = side
+        st.gui.pending_ticks = CONFIG_OPEN_MAX_WAIT_TICKS
+    }
+}
+
 /// One-time initialization hook (`.Init`).
-pub fn on_init() needs { marrow.Core, marrow.Save } {
+pub fn on_init() needs { marrow.Core, marrow.Save, marrow.Assets } {
     let .Some(lease) = claim_state() else {
         return
     }
@@ -72,12 +178,16 @@ pub fn on_init() needs { marrow.Core, marrow.Save } {
     sl[0u64].config_loaded = true
     sl[0u64].hud_hidden = read_host_flag("hud.hidden")
     sl[0u64].pause_screen_open = read_host_flag("ui.mc_pause_screen")
+    sl[0u64].last_suppress_mask = SUPPRESS_MASK_UNSET
+    refresh_locale_if_changed(mut sl[0u64], 0u64)
     sl[0u64].mark_all_dirty()
     marrow.Core.log(marrow.LogLevel.Info, "BetterF3 initialized (unofficial Marrow port of v20.0.0)")
 }
 
-/// One-time shutdown hook (`.Shutdown`). Clears session-only UI state and drops the state box.
-pub fn on_shutdown() needs { marrow.Core } {
+/// One-time shutdown hook (`.Shutdown`). Clears HUD suppression, resets session-only UI state,
+/// and drops the state box.
+pub fn on_shutdown() needs { marrow.Core, marrow.Ui } {
+    let _cleared: bool = marrow.Ui.set_hud_suppress(0u32)
     if try_claim_state() is .Some(lease) {
         let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
         sl[0u64].reset_session()
@@ -87,7 +197,7 @@ pub fn on_shutdown() needs { marrow.Core } {
 }
 
 /// Live configuration reload hook (`.ConfigReload`).
-pub fn on_config_reload() needs { marrow.Core, marrow.Save } {
+pub fn on_config_reload() needs { marrow.Core, marrow.Save, marrow.Assets } {
     let .Some(lease) = claim_state() else {
         return
     }
@@ -97,12 +207,14 @@ pub fn on_config_reload() needs { marrow.Core, marrow.Save } {
     sl[0u64].config_loaded = true
     sl[0u64].hud_hidden = read_host_flag("hud.hidden")
     sl[0u64].pause_screen_open = read_host_flag("ui.mc_pause_screen")
+    sl[0u64].last_suppress_mask = SUPPRESS_MASK_UNSET
+    refresh_locale_if_changed(mut sl[0u64], 0u64)
     sl[0u64].mark_all_dirty()
 }
 
-/// World load hook (`.WorldLoad`). Clears session-only UI and cache state so no ghost screen
-/// or stale tracker value carries across worlds.
-pub fn on_world_load() needs { marrow.Core, marrow.Save } {
+/// World load hook (`.WorldLoad`). Clears session-only UI, suppression cache, and telemetry
+/// trackers so no ghost screen or stale value carries across worlds.
+pub fn on_world_load() needs { marrow.Core, marrow.Save, marrow.Assets } {
     let .Some(lease) = claim_state() else {
         return
     }
@@ -113,6 +225,7 @@ pub fn on_world_load() needs { marrow.Core, marrow.Save } {
         sl[0u64].config = load_config()
         sl[0u64].config_loaded = true
     }
+    refresh_locale_if_changed(mut sl[0u64], 0u64)
 }
 
 /// Fixed-rate client tick hook (`.ClientTick`).
@@ -129,7 +242,9 @@ pub fn on_client_tick() needs { marrow.Core, marrow.Ui, marrow.Save } {
     sl[0u64].hud_hidden = read_host_flag("hud.hidden")
     sl[0u64].pause_screen_open = read_host_flag("ui.mc_pause_screen")
 
-    // Complete a deferred `/betterf3` open once ChatScreen closes.
+    let _ov: Option<marrow.DebugOverlayState> = sync_debug_overlay(mut sl[0u64])
+
+    // Complete a deferred config-screen open once any dismissing screen closes.
     if sl[0u64].gui.pending_open {
         if !marrow.Ui.gui_screen_open() {
             let page: GuiPage = sl[0u64].gui.pending_page
@@ -139,6 +254,7 @@ pub fn on_client_tick() needs { marrow.Core, marrow.Ui, marrow.Save } {
             if marrow.Ui.open_local_screen(CONFIG_SCREEN_ID) {
                 let cfg_copy: Config = sl[0u64].config.clone()
                 sl[0u64].gui.enter_open(cfg_copy, page, side)
+                ensure_f3_open_for_config(mut sl[0u64])
             }
         } else if sl[0u64].gui.pending_ticks > 0u8 {
             sl[0u64].gui.pending_ticks -= 1u8
@@ -163,8 +279,69 @@ pub fn on_client_tick() needs { marrow.Core, marrow.Ui, marrow.Save } {
     }
 }
 
+/// Client `F3 + <key>` debug-key combo hook (`.DebugKey`, fired at
+/// `KeyboardHandler.handleDebugKeys` HEAD, honoring rebound `Options.keyDebugModifier`).
+///
+/// Handles `F3 + M` (open config, even when `disable_mod` is `true` so players can re-enable),
+/// `F3 + F` (+ Shift) to cycle render distance (`2..=32`), and `F3 + Ctrl + F` (+ Shift) to
+/// cycle simulation distance (`5..=32`). All vanilla `F3 + <key>` shortcuts pass through.
+pub fn on_debug_key() needs { marrow.Core, marrow.Input, marrow.Ui, marrow.Assets, marrow.Save } {
+    let .Some(ev) = marrow.Input.debug_key_event() else {
+        return
+    }
+    if (ev.flags & marrow.DEBUG_KEY_FLAG_CONSUMED) != 0u8 {
+        return
+    }
+    let act: DebugKeyAction = classify_debug_key(ev.key, ev.mods)
+    if act == DebugKeyAction.PassThrough {
+        return
+    }
+    marrow.Core.cancel_event()
+    let .Some(lease) = claim_state() else {
+        return
+    }
+    defer release_state(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    if !sl[0u64].config_loaded {
+        sl[0u64].config = load_config()
+        sl[0u64].config_loaded = true
+    }
+    match act {
+        .PassThrough => {},
+        .OpenConfig => {
+            request_open_config(mut sl[0u64], .Root, .Left)
+        },
+        .CycleRenderDistance { invert } => {
+            if marrow.Ui.client_option_int_get(marrow.CLIENT_OPT_RENDER_DISTANCE) is .Some(cur) {
+                let next: i32 = cycle_render_distance(cur, invert)
+                if marrow.Ui.client_option_int_set(marrow.CLIENT_OPT_RENDER_DISTANCE, next) {
+                    let actual: i32 = marrow.Ui.client_option_int_get(marrow.CLIENT_OPT_RENDER_DISTANCE) ?? next
+                    let args: Vec<str> = Vec.with_capacity<str>(1u64)
+                    args.push("${actual}")
+                    let msg: str = format_template(tr("debug.betterf3.cycle_renderdistance.message"), args.view_of())
+                    let _sent: bool = marrow.Ui.add_client_message(msg, marrow.CLIENT_MSG_DEBUG)
+                    sl[0u64].mark_all_dirty()
+                }
+            }
+        },
+        .CycleSimulationDistance { invert } => {
+            if marrow.Ui.client_option_int_get(marrow.CLIENT_OPT_SIMULATION_DISTANCE) is .Some(cur) {
+                let next: i32 = cycle_simulation_distance(cur, invert)
+                if marrow.Ui.client_option_int_set(marrow.CLIENT_OPT_SIMULATION_DISTANCE, next) {
+                    let actual: i32 = marrow.Ui.client_option_int_get(marrow.CLIENT_OPT_SIMULATION_DISTANCE) ?? next
+                    let args: Vec<str> = Vec.with_capacity<str>(1u64)
+                    args.push("${actual}")
+                    let msg: str = format_template(tr("debug.betterf3.cycle_simulationdistance.message"), args.view_of())
+                    let _sent: bool = marrow.Ui.add_client_message(msg, marrow.CLIENT_MSG_DEBUG)
+                    sl[0u64].mark_all_dirty()
+                }
+            }
+        },
+    }
+}
+
 /// Client command hook (`.ClientCommand`). Handles `/betterf3` locally without sending it to the server.
-pub fn on_client_command() needs { marrow.Core, marrow.Save } {
+pub fn on_client_command() needs { marrow.Core, marrow.Ui, marrow.Save } {
     let cmd: ClientCommand = parse_client_command(marrow.Core.command_text())
     if cmd == ClientCommand.Ignore {
         return
@@ -181,31 +358,15 @@ pub fn on_client_command() needs { marrow.Core, marrow.Save } {
     }
     match cmd {
         .Ignore => {},
-        .OpenRoot => {
-            sl[0u64].gui.pending_open = true
-            sl[0u64].gui.pending_page = .Root
-            sl[0u64].gui.pending_ticks = CONFIG_OPEN_MAX_WAIT_TICKS
-        },
-        .OpenGeneral => {
-            sl[0u64].gui.pending_open = true
-            sl[0u64].gui.pending_page = .General
-            sl[0u64].gui.pending_ticks = CONFIG_OPEN_MAX_WAIT_TICKS
-        },
-        .OpenLeft => {
-            sl[0u64].gui.pending_open = true
-            sl[0u64].gui.pending_page = .Modules
-            sl[0u64].gui.pending_side = .Left
-            sl[0u64].gui.pending_ticks = CONFIG_OPEN_MAX_WAIT_TICKS
-        },
-        .OpenRight => {
-            sl[0u64].gui.pending_open = true
-            sl[0u64].gui.pending_page = .Modules
-            sl[0u64].gui.pending_side = .Right
-            sl[0u64].gui.pending_ticks = CONFIG_OPEN_MAX_WAIT_TICKS
-        },
+        .OpenRoot => request_open_config(mut sl[0u64], .Root, .Left),
+        .OpenGeneral => request_open_config(mut sl[0u64], .General, .Left),
+        .OpenLeft => request_open_config(mut sl[0u64], .Modules, .Left),
+        .OpenRight => request_open_config(mut sl[0u64], .Modules, .Right),
         .ReloadConfig => {
             sl[0u64].config = load_config()
+            sl[0u64].last_suppress_mask = SUPPRESS_MASK_UNSET
             sl[0u64].mark_all_dirty()
+            let _ov: Option<marrow.DebugOverlayState> = sync_debug_overlay(mut sl[0u64])
             if sl[0u64].gui.open {
                 let page: GuiPage = sl[0u64].gui.page
                 let side: Position = sl[0u64].gui.mod_side
@@ -213,18 +374,148 @@ pub fn on_client_command() needs { marrow.Core, marrow.Save } {
                 sl[0u64].gui.enter_open(cfg_copy, page, side)
                 sl[0u64].gui.host_seen_open = true
             }
+            let _m: bool = marrow.Ui.add_client_message("BetterF3 config reloaded.", marrow.CLIENT_MSG_DEBUG)
         },
         .ResetConfig => {
             let d: Config = Config.defaults()
             save_config(d)
             sl[0u64].config = d
+            sl[0u64].last_suppress_mask = SUPPRESS_MASK_UNSET
             sl[0u64].mark_all_dirty()
+            let _ov: Option<marrow.DebugOverlayState> = sync_debug_overlay(mut sl[0u64])
             if sl[0u64].gui.open {
                 let cfg_copy: Config = sl[0u64].config.clone()
                 sl[0u64].gui.enter_open(cfg_copy, .Root, .Left)
                 sl[0u64].gui.host_seen_open = true
             }
+            let _m: bool = marrow.Ui.add_client_message("BetterF3 config reset to defaults.", marrow.CLIENT_MSG_DEBUG)
         },
+    }
+}
+
+priv fn render_live_debug_overlay(mut st: LiveState, ctx: marrow.HudPhaseContext) needs { marrow.Core, marrow.Ui, marrow.Assets } {
+    let .Some(ov) = sync_debug_overlay(mut st) else {
+        st.last_left_drawn = 0u32
+        st.last_right_drawn = 0u32
+        return
+    }
+    let g: GeneralOptions = st.config.general
+    let now_ms: u64 = marrow.Core.monotonic_ns() / 1_000_000u64
+    if st.anim.step(now_ms, g.animations, g.animation_speed) {
+        let post_vis: bool = (ov.flags & marrow.DEBUG_STATE_OVERLAY_VISIBLE) != 0u32
+        let want_after: u32 = compute_hud_suppress_mask(g, post_vis)
+        if want_after != st.last_suppress_mask && marrow.Ui.set_hud_suppress(want_after) {
+            st.last_suppress_mask = want_after
+        }
+    }
+
+    let in_level: bool = (ov.flags & marrow.DEBUG_STATE_IN_LEVEL) != 0u32
+    let hud_hidden: bool = (ov.flags & marrow.DEBUG_STATE_HUD_HIDDEN) != 0u32
+    let host_vis: bool = (ov.flags & marrow.DEBUG_STATE_OVERLAY_VISIBLE) != 0u32
+    let host_screen_open: bool = marrow.Ui.gui_screen_open()
+    let screen_kind: ActiveScreenKind = classify_active_screen(
+        ov, st.gui.open, st.gui.page, host_screen_open, st.pause_screen_open,
+    )
+
+    if !should_render_debug_hud(g, in_level, hud_hidden, host_vis || st.anim.visible, st.anim.closing, screen_kind) {
+        st.last_left_drawn = 0u32
+        st.last_right_drawn = 0u32
+        return
+    }
+
+    // Refresh active-locale overrides periodically while F3 is visible (handles live language switches).
+    if st.last_locale_check_ms == 0u64 || now_ms >= st.last_locale_check_ms + LOCALE_REFRESH_INTERVAL_MS {
+        refresh_locale_if_changed(mut st, now_ms)
+    }
+
+    // Preview live draft ordering while ModulesScreen is open.
+    let preview_left: bool = st.gui.open && st.gui.page == GuiPage.Modules && st.gui.mod_side == Position.Left
+    let preview_right: bool = st.gui.open && st.gui.page == GuiPage.Modules && st.gui.mod_side == Position.Right
+    let left_mods: Vec<ModuleConfig> = if preview_left {
+        clone_module_list(st.gui.mod_draft.view_of())
+    } else {
+        clone_module_list(st.config.modules_left.view_of())
+    }
+    let right_mods: Vec<ModuleConfig> = if preview_right {
+        clone_module_list(st.gui.mod_draft.view_of())
+    } else {
+        clone_module_list(st.config.modules_right.view_of())
+    }
+
+    let want_target: bool = list_has_enabled_kind(left_mods.view_of(), .Target)
+        || list_has_enabled_kind(right_mods.view_of(), .Target)
+    let want_misc: bool = list_has_enabled_kind(left_mods.view_of(), .MiscLeft)
+        || list_has_enabled_kind(right_mods.view_of(), .MiscLeft)
+        || list_has_enabled_kind(left_mods.view_of(), .MiscRight)
+        || list_has_enabled_kind(right_mods.view_of(), .MiscRight)
+
+    let buf_len: u64 = st.scratch_buf.len()
+    let (snap, host_rate): (DebugSnapshot, u64) = {
+        let sl: [u8] = st.scratch_buf.slice_mut(0u64, buf_len)
+        sample_live_snapshot(mut sl, ov, ctx.gui_ticks.to_i64(), want_target, want_misc)
+    }
+
+    let vel: VelocitySample = if snap.has_camera && !snap.reduced_debug {
+        st.velocity.update(snap.in_level, snap.veh_x, snap.veh_y, snap.veh_z, snap.game_time, snap.fps)
+    } else {
+        st.velocity.reset()
+        VelocitySample.zero()
+    }
+
+    let alloc_bps: i64 = if snap.has_memory {
+        let used: u64 = if snap.mem_total_bytes >= snap.mem_free_bytes {
+            snap.mem_total_bytes - snap.mem_free_bytes
+        } else {
+            0u64
+        }
+        let local_rate: i64 = st.alloc_rate.sample(now_ms, used, snap.gc_collection_count)
+        if host_rate > 0u64 && host_rate <= 9_000_000_000_000_000u64 {
+            host_rate.to_i64()
+        } else {
+            local_rate
+        }
+    } else {
+        0i64
+    }
+
+    let left_lines: Vec<StyledLine> = build_column_lines(
+        mut st.cache_left, left_mods.view_of(), g, snap, vel, alloc_bps, now_ms, st.locale,
+    )
+    let right_lines: Vec<StyledLine> = build_column_lines(
+        mut st.cache_right, right_mods.view_of(), g, snap, vel, alloc_bps, now_ms, st.locale,
+    )
+
+    let eff_scale: f64 = compute_effective_debug_scale(g.font_scale, ov.gui_scale, ov.debug_gui_scale)
+    let screen_w: f32 = compute_effective_debug_width(ctx.gui_width, ov)
+    if !(screen_w > 0.0f32) || !std.f32.is_finite(screen_w) {
+        return
+    }
+
+    st.last_left_drawn = render_debug_column_scaled(left_lines.view_of(), .Left, screen_w, eff_scale, g, st.anim, true)
+    st.last_right_drawn = render_debug_column_scaled(right_lines.view_of(), .Right, screen_w, eff_scale, g, st.anim, true)
+}
+
+/// Vanilla HUD extraction phase hook (`.HudPhase`).
+/// - `HUD_PHASE_PRE_HUD`: syncs `Ui.set_hud_suppress` before bossbar, sidebar, and crosshair extract.
+/// - `HUD_PHASE_PRE_DEBUG`: renders the BetterF3 left and right columns directly onto
+///   `GuiGraphicsExtractor` in the debug stratum (strictly behind `F3+1/2/3/4` charts and
+///   behind `MarrowScreen`'s `PIPE_UI48` config GUI).
+pub fn on_hud_phase() needs { marrow.Core, marrow.Ui, marrow.Assets } {
+    let .Some(ctx) = marrow.Ui.hud_phase_context() else {
+        return
+    }
+    if ctx.phase != marrow.HUD_PHASE_PRE_HUD && ctx.phase != marrow.HUD_PHASE_PRE_DEBUG {
+        return
+    }
+    let .Some(lease) = try_claim_state() else {
+        return
+    }
+    defer release_state(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    if ctx.phase == marrow.HUD_PHASE_PRE_HUD {
+        let _ov: Option<marrow.DebugOverlayState> = sync_debug_overlay(mut sl[0u64])
+    } else {
+        render_live_debug_overlay(mut sl[0u64], ctx)
     }
 }
 
@@ -233,11 +524,15 @@ priv fn apply_gui_action(mut st: LiveState, action: GuiAction, from_input: bool)
         .None => {},
         .SaveConfig => {
             save_config(st.config)
+            st.last_suppress_mask = SUPPRESS_MASK_UNSET
             st.mark_all_dirty()
+            let _ov: Option<marrow.DebugOverlayState> = sync_debug_overlay(mut st)
         },
         .SaveAndClose => {
             save_config(st.config)
+            st.last_suppress_mask = SUPPRESS_MASK_UNSET
             st.mark_all_dirty()
+            let _ov: Option<marrow.DebugOverlayState> = sync_debug_overlay(mut st)
             st.gui.reset()
             let _closed: bool = marrow.Ui.close_local_screen()
         },
@@ -252,7 +547,9 @@ priv fn apply_gui_action(mut st: LiveState, action: GuiAction, from_input: bool)
         },
         .ConsumedAndSave => {
             save_config(st.config)
+            st.last_suppress_mask = SUPPRESS_MASK_UNSET
             st.mark_all_dirty()
+            let _ov: Option<marrow.DebugOverlayState> = sync_debug_overlay(mut st)
             if from_input {
                 marrow.Core.cancel_event()
             }
@@ -308,8 +605,6 @@ pub fn on_input() needs { marrow.Core, marrow.Input, marrow.Ui, marrow.Save } {
 }
 
 /// 2D HUD render hook (`.Hud2d`). Renders the interactive BetterF3 config GUI when open.
-/// Note: live F3 overlay replacement is intentionally gated on `GAP-BF3-01`..`GAP-BF3-05`
-/// so BetterF3 never draws over unsuppressed vanilla F3 text or displays fabricated telemetry.
 pub fn on_hud_2d() needs { marrow.Core, marrow.Ui, marrow.Input, marrow.Assets, marrow.Save } {
     let .Some(lease) = try_claim_state() else {
         return

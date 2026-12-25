@@ -32,7 +32,8 @@
     "Command failed (result=0): /clear @p",
     "Command failed (result=0): /kill @e[type=!minecraft:player]",
     "Command failed (result=0): fill -16 63 -16 16 63 16 minecraft:smooth_stone",
-    "Command failed (result=0): fill -16 64 -16 16 76 16 minecraft:air"
+    "Command failed (result=0): fill -16 64 -16 16 76 16 minecraft:air",
+    "Failed to enumerate Processes. Error code: 24"
   ],
   "seed": "0x6D6172726F77",
   "seed_u64": 120265299357559,

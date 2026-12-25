@@ -367,6 +367,8 @@ priv layer Bf3NoopInvoker: marrow.VtableInvoker {
 priv fn budget_probe_idle_hooks() needs { marrow.Core, marrow.Ui, marrow.Input, marrow.Assets, marrow.Save } {
     on_input()
     on_hud_2d()
+    on_hud_phase()
+    on_debug_key()
 }
 
 test "sim_idle_hooks_zero_heap_allocs_over_noop_vtable" {
@@ -387,4 +389,362 @@ test "sim_idle_hooks_zero_heap_allocs_over_noop_vtable" {
             budget_probe_idle_hooks()
         }
     }
+}
+
+// --- Live SDK bridge tests (MDT1, MDE1, MDG1, HOOK_HUD_PHASE, HOOK_DEBUG_KEY) ---
+
+priv fn t_push_u16_str(mut w: std.bytes.Bytes, s: str) {
+    w.push_u16_le(s.len().to_u16())
+    w.push_str(s)
+}
+
+priv fn t_put_u16(mut b: [u8], off: u64, v: u16) {
+    b[off] = (v & 0xFFu16).to_u8()
+    b[off + 1u64] = ((v >> 8u16) & 0xFFu16).to_u8()
+}
+
+priv fn t_put_u32(mut b: [u8], off: u64, v: u32) {
+    b[off] = (v & 0xFFu32).to_u8()
+    b[off + 1u64] = ((v >> 8u32) & 0xFFu32).to_u8()
+    b[off + 2u64] = ((v >> 16u32) & 0xFFu32).to_u8()
+    b[off + 3u64] = ((v >> 24u32) & 0xFFu32).to_u8()
+}
+
+priv fn t_put_u64(mut b: [u8], off: u64, v: u64) {
+    t_put_u32(mut b, off, (v & 0xFFFF_FFFFu64).to_u32())
+    t_put_u32(mut b, off + 4u64, ((v >> 32u64) & 0xFFFF_FFFFu64).to_u32())
+}
+
+priv fn t_build_mdt1(reduced: bool) -> Vec<u8> {
+    let hdr: [u8; 376] = [0u8; 376]
+    t_put_u32(mut hdr, 0u64, marrow.MDT1_MAGIC)
+    t_put_u16(mut hdr, 4u64, marrow.MDT1_VERSION)
+    t_put_u16(mut hdr, 6u64, 376u16)
+    let fl: u32 = marrow.MDT1_FLAG_IN_LEVEL
+        | marrow.MDT1_FLAG_HAS_CAMERA
+        | marrow.MDT1_FLAG_HAS_INTEGRATED_SERVER
+        | marrow.MDT1_FLAG_HAS_CONNECTION
+        | marrow.MDT1_FLAG_VSYNC
+        | (if reduced {
+            marrow.MDT1_FLAG_REDUCED_DEBUG
+        } else {
+            marrow.MDT1_FLAG_SMART_CULL
+                | marrow.MDT1_FLAG_INSIDE_BUILD_HEIGHT
+                | marrow.MDT1_FLAG_HAS_SERVER_CHUNK
+                | marrow.MDT1_FLAG_HAS_LOCAL_DIFFICULTY
+                | marrow.MDT1_FLAG_HAS_SPAWN_STATE
+                | marrow.MDT1_FLAG_HAS_SOUND_CHANNELS
+        })
+    t_put_u32(mut hdr, 8u64, fl)
+    t_put_u32(mut hdr, 12u64, 120u32) // fps
+    t_put_u32(mut hdr, 16u64, 260u32) // fps_limit
+    t_put_u32(mut hdr, 20u64, 260u32) // cutoff
+    t_put_u32(mut hdr, 24u64, 2u32)   // biome_blend
+    hdr[28u64] = if reduced { 0u8 } else { 2u8 } // Fancy clouds
+    hdr[29u64] = if reduced { 0u8 } else { 1u8 } // Fancy preset
+    hdr[30u64] = if reduced { marrow.SLIME_CHUNK_UNKNOWN } else { marrow.SLIME_CHUNK_YES }
+    hdr[31u64] = marrow.MDT1_STRING_COUNT
+    t_put_u64(mut hdr, 32u64, (12.0f64).to_bits()) // last_view_distance
+    t_put_u32(mut hdr, 40u64, (5.2f32).to_bits())
+    t_put_u32(mut hdr, 44u64, (18.8f32).to_bits())
+    t_put_u32(mut hdr, 48u64, (9.4f32).to_bits())
+    t_put_u32(mut hdr, 52u64, (20.0f32).to_bits())
+    if !reduced {
+        t_put_u64(mut hdr, 56u64, (105.5f64).to_bits())
+        t_put_u64(mut hdr, 64u64, (64.0f64).to_bits())
+        t_put_u64(mut hdr, 72u64, (-42.25f64).to_bits())
+        t_put_u32(mut hdr, 104u64, (90.0f32).to_bits())
+        t_put_u32(mut hdr, 108u64, (-5.0f32).to_bits())
+    }
+    // In-chunk relative coords preserved even under reducedDebugInfo!
+    hdr[112u64] = 9u8
+    hdr[113u64] = 0u8
+    hdr[114u64] = 5u8
+    t_put_u32(mut hdr, 116u64, 2048u32)
+    t_put_u32(mut hdr, 120u64, 150u32)
+    t_put_u32(mut hdr, 124u64, 1u32)
+    t_put_u32(mut hdr, 128u64, 8u32)
+    if !reduced {
+        t_put_u32(mut hdr, 132u64, 961u32)
+        t_put_u32(mut hdr, 136u64, 441u32)
+        t_put_u32(mut hdr, 140u64, 529u32)
+        t_put_u32(mut hdr, 144u64, 2u32)
+        t_put_u32(mut hdr, 148u64, 289u32)
+        t_put_u32(mut hdr, 152u64, 15u32)
+        t_put_u32(mut hdr, 156u64, 15u32)
+        t_put_u32(mut hdr, 160u64, 3u32)
+        t_put_u32(mut hdr, 164u64, 14u32)
+        t_put_u32(mut hdr, 168u64, 3u32)
+        hdr[172u64] = 1u8 << 1u8 // WORLD_SURFACE
+        hdr[173u64] = 1u8 << 3u8 // OCEAN_FLOOR
+        t_put_u32(mut hdr, 180u64, 65u32)
+        t_put_u32(mut hdr, 212u64, 63u32)
+        t_put_u32(mut hdr, 224u64, (1.5f32).to_bits())
+        t_put_u32(mut hdr, 228u64, (0.0f32).to_bits())
+        t_put_u64(mut hdr, 232u64, 30_000u64)
+        t_put_u32(mut hdr, 248u64, 7u32) // MONSTER
+        t_put_u32(mut hdr, 280u64, 2u32)
+        t_put_u32(mut hdr, 284u64, 247u32)
+        t_put_u32(mut hdr, 288u64, 0u32)
+        t_put_u32(mut hdr, 292u64, 8u32)
+        t_put_u32(mut hdr, 296u64, (0.25f32).to_bits())
+    }
+    t_put_u32(mut hdr, 240u64, 4u32)
+    t_put_u32(mut hdr, 244u64, 12u32)
+    t_put_u64(mut hdr, 304u64, 4096u64 * 1_048_576u64)
+    t_put_u64(mut hdr, 312u64, 1024u64 * 1_048_576u64)
+    t_put_u64(mut hdr, 320u64, 512u64 * 1_048_576u64)
+    t_put_u64(mut hdr, 328u64, 3u64)
+    t_put_u64(mut hdr, 336u64, 16u64 * 1_048_576u64)
+    t_put_u32(mut hdr, 344u64, 1280u32)
+    t_put_u32(mut hdr, 348u64, 720u32)
+    t_put_u64(mut hdr, 352u64, (42.0f64).to_bits())
+    t_put_u32(mut hdr, 360u64, 2026u32)
+    hdr[364u64] = 12u8
+    hdr[365u64] = 25u8
+    hdr[366u64] = 13u8
+    hdr[367u64] = 45u8
+    hdr[368u64] = 10u8
+    hdr[369u64] = 5u8
+    t_put_u16(mut hdr, 370u64, 123u16)
+
+    let w: std.bytes.Bytes = std.bytes.Bytes.with_capacity(640u64)
+    w.push_bytes(hdr)
+    t_push_u16_str(mut w, "26.4.1")
+    t_push_u16_str(mut w, "26.4.1")
+    t_push_u16_str(mut w, "vanilla")
+    t_push_u16_str(mut w, if reduced { "" } else { "fancy" })
+    t_push_u16_str(mut w, if reduced { "" } else { "minecraft:blur\nminecraft:invert" })
+    t_push_u16_str(mut w, "vanilla")
+    t_push_u16_str(mut w, if reduced { "" } else { "minecraft:overworld" })
+    t_push_u16_str(mut w, if reduced { "" } else { "minecraft:plains" })
+    t_push_u16_str(mut w, "11")
+    t_push_u16_str(mut w, "25.0.1")
+    t_push_u16_str(mut w, "16x CPU")
+    t_push_u16_str(mut w, "Vendor")
+    t_push_u16_str(mut w, "GPU")
+    t_push_u16_str(mut w, "Vulkan")
+    t_push_u16_str(mut w, "1.4.0")
+    std.bytes.Bytes.into_vec(move w)
+}
+
+priv fn t_build_mde1() -> Vec<u8> {
+    let w: std.bytes.Bytes = std.bytes.Bytes.with_capacity(256u64)
+    w.push_u32_le(marrow.MDE1_MAGIC)
+    w.push_u16_le(marrow.MDE1_VERSION)
+    w.push_u16_le(0u16)
+    w.push_u32_le(2u32)
+    // Group 0: appleskin:food_stats (left, NOT allowed in reduced)
+    w.push_byte(marrow.DEBUG_SIDE_LEFT)
+    w.push_byte(0u8)
+    w.push_u16_le(0u16)
+    w.push_u16_le(1u16)
+    t_push_u16_str(mut w, "appleskin:food_stats")
+    t_push_u16_str(mut w, "Food Stats")
+    t_push_u16_str(mut w, "Hunger")
+    t_push_u16_str(mut w, "20/20")
+    // Group 1: vessel:stats (right, allowed in reduced)
+    w.push_byte(marrow.DEBUG_SIDE_RIGHT)
+    w.push_byte(marrow.MDE1_REC_ALLOWED_IN_REDUCED)
+    w.push_u16_le(1u16)
+    w.push_u16_le(0u16)
+    t_push_u16_str(mut w, "vessel:stats")
+    t_push_u16_str(mut w, "")
+    t_push_u16_str(mut w, "Vessel: Ready")
+    std.bytes.Bytes.into_vec(move w)
+}
+
+priv fn t_build_mdg1() -> Vec<u8> {
+    let w: std.bytes.Bytes = std.bytes.Bytes.with_capacity(256u64)
+    w.push_u32_le(marrow.MDG1_MAGIC)
+    w.push_u16_le(marrow.MDG1_VERSION)
+    w.push_u16_le(marrow.MDG1_FLAG_HAS_BLOCK | marrow.MDG1_FLAG_HAS_ENTITY)
+    // Block: (10, 64, -5) minecraft:oak_stairs, waterlogged=false (SDK 1), lit=true (SDK 2)
+    w.push_u32_le(10u32)
+    w.push_u32_le(64u32)
+    w.push_u32_le(i64_low_u32(-5i64))
+    t_push_u16_str(mut w, "minecraft:oak_stairs")
+    w.push_u16_le(2u16)
+    t_push_u16_str(mut w, "waterlogged")
+    t_push_u16_str(mut w, "false")
+    w.push_byte(marrow.DEBUG_PROP_FALSE)
+    t_push_u16_str(mut w, "lit")
+    t_push_u16_str(mut w, "true")
+    w.push_byte(marrow.DEBUG_PROP_TRUE)
+    w.push_u16_le(1u16)
+    t_push_u16_str(mut w, "minecraft:stairs")
+    // Entity: minecraft:cow
+    t_push_u16_str(mut w, "minecraft:cow")
+    w.push_u16_le(1u16)
+    t_push_u16_str(mut w, "minecraft:dismounts_underwater")
+    std.bytes.Bytes.into_vec(move w)
+}
+
+test "sim_live_mdt1_mde1_mdg1_and_hud_phase" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer {
+        provide { marrow.SimHost(sim) } { on_shutdown() }
+        marrow.sim_close(move sim)
+    }
+
+    // Verify rich hex encoding and prop bool-kind mapping.
+    assert map_sdk_prop_bool_kind(marrow.DEBUG_PROP_TRUE) == 1u8
+    assert map_sdk_prop_bool_kind(marrow.DEBUG_PROP_FALSE) == 2u8
+    assert map_sdk_prop_bool_kind(marrow.DEBUG_PROP_OTHER) == 0u8
+    let rl: StyledLine = StyledLine.empty()
+    rl.push("X", 0xFF5555u32)
+    rl.push_styled("10", 0x00AAFFu32, true, false)
+    assert rl.to_rich_hex() == "§#FF5555X§#00AAFF§l10"
+
+    // Verify debugGuiScale ratio math.
+    assert std.f64.abs(compute_effective_debug_scale(1.0f64, 2u32, 1u32) - 0.5f64) < 0.0001f64
+    assert std.f64.abs(compute_effective_debug_scale(0.75f64, 3u32, 3u32) - 0.75f64) < 0.0001f64
+
+    let ov: marrow.DebugOverlayState = marrow.DebugOverlayState {
+        flags: marrow.DEBUG_STATE_OVERLAY_VISIBLE | marrow.DEBUG_STATE_SHOW_DEBUG_SCREEN
+            | marrow.DEBUG_STATE_IN_LEVEL | marrow.DEBUG_STATE_GAME_LOAD_FINISHED
+            | marrow.DEBUG_STATE_FPS_CHARTS,
+        gui_scale: 2u32, debug_gui_scale: 2u32,
+        debug_width: 640u32, debug_height: 360u32,
+        window_w: 1280u32, window_h: 720u32, reset_seq: 1u32,
+    }
+    marrow.sim_set_debug_overlay_state(sim, .Some(ov))
+    marrow.sim_set_debug_telemetry(sim, .Some(t_build_mdt1(false)))
+    marrow.sim_set_debug_entries(sim, .Some(t_build_mde1()))
+    marrow.sim_set_debug_target(sim, .Some(t_build_mdg1()))
+
+    // Verify decoded snapshot directly (including bool_kind colors & MDE1 routing).
+    let buf: [u8; 1024] = [0u8; 1024]
+    let (snap, rate): (DebugSnapshot, u64) = provide { marrow.SimHost(sim) } {
+        sample_live_snapshot(mut buf, ov, 100i64, true, true)
+    }
+    assert rate == 16u64 * 1_048_576u64
+    assert snap.fps == 120i32 && snap.graphics_api == "Vulkan"
+    assert snap.post_effects.len() == 2u64
+    assert snap.heightmaps_client.len() == 1u64 && snap.heightmaps_client[0u64].label == "Surface"
+    assert snap.heightmaps_server.len() == 1u64 && snap.heightmaps_server[0u64].label == "Ocean Floor"
+    assert snap.slime_chunk == .Yes && snap.show_fps_charts
+    assert snap.misc_left.len() == 2u64 && snap.misc_left[0u64].text == "Food Stats"
+    assert snap.misc_left[1u64].text == "Hunger: 20/20"
+    assert snap.misc_right.len() == 1u64 && snap.misc_right[0u64].text == "Vessel: Ready"
+    let .Some(tb) = snap.target_block else { assert false; return }
+    assert tb.id == "minecraft:oak_stairs"
+    assert tb.props[0u64].bool_kind == 2u8 // false -> red
+    assert tb.props[1u64].bool_kind == 1u8 // true -> green
+    let .Some(te) = snap.target_entity else { assert false; return }
+    assert te.id == "minecraft:cow" && te.tags.len() == 1u64
+
+    // Drive HOOK_HUD_PHASE (PRE_HUD then PRE_DEBUG).
+    let pre_hud: marrow.HudPhaseContext = marrow.hud_phase_context_empty(marrow.HUD_PHASE_PRE_HUD)
+    pre_hud.gui_width = 640i32
+    pre_hud.gui_height = 360i32
+    pre_hud.gui_ticks = 100i32
+    let pre_dbg: marrow.HudPhaseContext = marrow.hud_phase_context_empty(marrow.HUD_PHASE_PRE_DEBUG)
+    pre_dbg.gui_width = 640i32
+    pre_dbg.gui_height = 360i32
+    pre_dbg.gui_ticks = 100i32
+
+    provide { marrow.SimHost(sim) } { on_init() }
+    marrow.sim_set_hud_phase_context(sim, .Some(pre_hud))
+    provide { marrow.SimHost(sim) } { on_hud_phase() }
+    let sup: u32 = marrow.sim_hud_suppress_mask(sim)
+    assert sup == (marrow.HUD_SUPPRESS_DEBUG_TEXT | marrow.HUD_SUPPRESS_BOSSBAR | marrow.HUD_SUPPRESS_SIDEBAR)
+
+    marrow.sim_set_hud_phase_context(sim, .Some(pre_dbg))
+    provide { marrow.SimHost(sim) } {
+        on_hud_phase()
+        let .Some(lease) = try_claim_state() else { assert false; return }
+        let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+        assert sl[0u64].last_left_drawn > 25u32
+        assert sl[0u64].last_right_drawn > 15u32
+        release_state(move lease)
+    }
+
+    // Under reducedDebugInfo: chunk_rel (9, 0, 5) preserved, target & Food Stats dropped, Vessel kept!
+    let ov_red: marrow.DebugOverlayState = ov
+    ov_red.flags = ov.flags | marrow.DEBUG_STATE_REDUCED_DEBUG_INFO
+    marrow.sim_set_debug_overlay_state(sim, .Some(ov_red))
+    marrow.sim_set_debug_telemetry(sim, .Some(t_build_mdt1(true)))
+    let (rsnap, _rr): (DebugSnapshot, u64) = provide { marrow.SimHost(sim) } {
+        sample_live_snapshot(mut buf, ov_red, 101i64, true, true)
+    }
+    assert rsnap.reduced_debug && rsnap.target_block.is_none() && rsnap.target_entity.is_none()
+    assert rsnap.misc_left.len() == 0u64 && rsnap.misc_right.len() == 1u64
+    let rcrd: Vec<StyledLine> = format_module_en(ModuleConfig.defaults(.Coords), rsnap, VelocitySample.zero(), 0i64, true)
+    assert rcrd.len() == 1u64 && rcrd[0u64].plain_text() == "Chunk Relative: 9  0  5"
+
+    // disable_mod clears all HUD suppression immediately!
+    provide { marrow.SimHost(sim) } {
+        marrow.Save.cfg_set(CFG_DISABLE_MOD, "true")
+        on_config_reload()
+        on_hud_phase()
+    }
+    assert marrow.sim_hud_suppress_mask(sim) == 0u32
+}
+
+test "sim_debug_key_combos_and_auto_start" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer {
+        provide { marrow.SimHost(sim) } { on_shutdown() }
+        marrow.sim_close(move sim)
+    }
+
+    let ov: marrow.DebugOverlayState = marrow.DebugOverlayState {
+        flags: marrow.DEBUG_STATE_IN_LEVEL | marrow.DEBUG_STATE_GAME_LOAD_FINISHED,
+        gui_scale: 2u32, debug_gui_scale: 2u32,
+        debug_width: 640u32, debug_height: 360u32,
+        window_w: 1280u32, window_h: 720u32, reset_seq: 1u32,
+    }
+    marrow.sim_set_debug_overlay_state(sim, .Some(ov))
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+        s.client_opt_render_dist = 12i32
+        s.client_opt_sim_dist = 10i32
+    })
+
+    // auto_start + always_show_profiler + always_show_tps fires debug_overlay_control on first tick.
+    provide { marrow.SimHost(sim) } {
+        marrow.Save.cfg_set(CFG_AUTO_START, "true")
+        marrow.Save.cfg_set(CFG_ALWAYS_SHOW_PROFILER, "true")
+        marrow.Save.cfg_set(CFG_ALWAYS_SHOW_TPS, "true")
+        on_init()
+        on_client_tick()
+    }
+    let ctrl_ok: bool = std.sync.Shared.with_mutex<marrow.SimState, bool>(sim, |mut s: marrow.SimState| -> bool {
+        let want: u32 = marrow.DEBUG_CTRL_OVERLAY_VISIBLE | marrow.DEBUG_CTRL_PROFILER_CHART | marrow.DEBUG_CTRL_FPS_CHARTS
+        s.debug_overlay_controls.len() >= 1u64 && s.debug_overlay_controls[0u64].0 == want
+    })
+    assert ctrl_ok
+
+    // Vanilla F3+B passes through without cancelling.
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| { s.event_cancelled = false })
+    marrow.sim_set_debug_key_event(sim, .Some(marrow.DebugKeyEvent { key: marrow.KEY_B, scancode: 5u32, mods: 0u8, flags: 0u8 }))
+    provide { marrow.SimHost(sim) } { on_debug_key() }
+    assert !std.sync.Shared.with_mutex<marrow.SimState, bool>(sim, |mut s: marrow.SimState| -> bool { s.event_cancelled })
+
+    // F3+F increments render distance 12 -> 13 and emits local CLIENT_MSG_DEBUG.
+    marrow.sim_set_debug_key_event(sim, .Some(marrow.DebugKeyEvent { key: marrow.KEY_F, scancode: 9u32, mods: 0u8, flags: 0u8 }))
+    provide { marrow.SimHost(sim) } { on_debug_key() }
+    // F3+Ctrl+Shift+F decrements simulation distance 10 -> 9.
+    marrow.sim_set_debug_key_event(sim, .Some(marrow.DebugKeyEvent { key: marrow.KEY_F, scancode: 9u32, mods: marrow.MOD_CTRL | marrow.MOD_SHIFT, flags: 0u8 }))
+    provide { marrow.SimHost(sim) } { on_debug_key() }
+    let (rd, sd, msg_n, msg0): (i32, i32, u64, str) = std.sync.Shared.with_mutex<marrow.SimState, (i32, i32, u64, str)>(sim, |mut s: marrow.SimState| -> (i32, i32, u64, str) {
+        let m0: str = if s.local_messages.len() > 0u64 { s.local_messages[0u64].text.clone() } else { "" }
+        (s.client_opt_render_dist, s.client_opt_sim_dist, s.local_messages.len(), m0)
+    })
+    assert rd == 13i32 && sd == 9i32 && msg_n == 2u64
+    assert msg0 == "Render Distance: 13"
+
+    // F3+M cancels event and opens ModConfigScreen (even when disable_mod is true!).
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| { s.event_cancelled = false })
+    marrow.sim_set_debug_key_event(sim, .Some(marrow.DebugKeyEvent { key: marrow.KEY_M, scancode: 16u32, mods: 0u8, flags: 0u8 }))
+    provide { marrow.SimHost(sim) } {
+        marrow.Save.cfg_set(CFG_DISABLE_MOD, "true")
+        on_config_reload()
+        on_debug_key()
+        let .Some(lease) = try_claim_state() else { assert false; return }
+        let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+        assert sl[0u64].gui.open && sl[0u64].gui.page == .Root
+        release_state(move lease)
+    }
+    assert std.sync.Shared.with_mutex<marrow.SimState, bool>(sim, |mut s: marrow.SimState| -> bool { s.event_cancelled })
 }

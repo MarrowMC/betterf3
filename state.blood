@@ -26,6 +26,26 @@ pub struct LiveState {
     pub cache_right: ColumnCache
     /// Session-only interactive config GUI state (never persisted).
     pub gui: GuiState
+    /// Reusable heap-backed `16 KiB` scratch buffer for `MDT1` / `MDE1` / `MDG1` reads.
+    pub scratch_buf: std.bytes.Bytes
+    /// Cached active-locale overrides for HUD format and line keys.
+    pub locale: LocaleOverrides
+    /// Hash of the currently loaded `locale` overrides.
+    pub locale_hash: u64
+    /// Monotonic timestamp (ms) of the last `locale` refresh probe.
+    pub last_locale_check_ms: u64
+    /// `true` once `DebugOverlayState.reset_seq` has been observed in this session.
+    pub has_seen_reset_seq: bool
+    /// Last observed `DebugOverlayState.reset_seq` (drives `auto_start` on init/reset).
+    pub last_reset_seq: u32
+    /// Previous frame's `DEBUG_STATE_OVERLAY_VISIBLE` flag (detects open/close edges).
+    pub prev_host_overlay_visible: bool
+    /// Last `HUD_SUPPRESS_*` bitmask pushed to `Ui.set_hud_suppress` (`SUPPRESS_MASK_UNSET` if unsynced).
+    pub last_suppress_mask: u32
+    /// Number of non-empty left-column lines emitted on the last rendered F3 frame.
+    pub last_left_drawn: u32
+    /// Number of non-empty right-column lines emitted on the last rendered F3 frame.
+    pub last_right_drawn: u32
 }
 
 /// 8-byte `std.hot` anchor holding a heap-boxed `LiveState`.
@@ -34,7 +54,17 @@ pub struct StateAnchor {
     pub inner: std.Box<LiveState>
 }
 
-/// Allocates a fresh `LiveState` with upstream default configuration.
+priv fn make_scratch_bytes() -> std.bytes.Bytes {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(DEBUG_SCRATCH_BYTES)
+    let i: u64 = 0u64
+    while i < DEBUG_SCRATCH_BYTES {
+        b.push_byte(0u8)
+        i += 1u64
+    }
+    b
+}
+
+/// Allocates a fresh `LiveState` with upstream default configuration and preallocated scratch buffer.
 pub fn LiveState.new() -> LiveState {
     LiveState {
         config: Config.defaults()
@@ -47,6 +77,16 @@ pub fn LiveState.new() -> LiveState {
         cache_left: ColumnCache.new()
         cache_right: ColumnCache.new()
         gui: GuiState.new()
+        scratch_buf: make_scratch_bytes()
+        locale: LocaleOverrides.empty()
+        locale_hash: FNV_OFFSET_BASIS
+        last_locale_check_ms: 0u64
+        has_seen_reset_seq: false
+        last_reset_seq: 0u32
+        prev_host_overlay_visible: false
+        last_suppress_mask: SUPPRESS_MASK_UNSET
+        last_left_drawn: 0u32
+        last_right_drawn: 0u32
     }
 }
 
@@ -65,6 +105,13 @@ pub fn LiveState.reset_session(mut st: LiveState) {
     st.cache_left.clear()
     st.cache_right.clear()
     st.gui.reset()
+    st.last_locale_check_ms = 0u64
+    st.has_seen_reset_seq = false
+    st.last_reset_seq = 0u32
+    st.prev_host_overlay_visible = false
+    st.last_suppress_mask = SUPPRESS_MASK_UNSET
+    st.last_left_drawn = 0u32
+    st.last_right_drawn = 0u32
 }
 
 /// Creates a new `StateAnchor` boxing a fresh `LiveState`.

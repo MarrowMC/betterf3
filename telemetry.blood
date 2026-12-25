@@ -1,0 +1,537 @@
+namespace betterf3
+
+// Live Marrow SDK bridge for F3 debug overlay state, HUD suppression,
+// lazy MDT1 telemetry, MDE1 DEBUG_SCREEN_ENTRY snapshots, and MDG1 20-block
+// crosshair target picks (Minecraft 26.4.1).
+
+/// Default raycast reach for `TargetModule` (`cameraEntity.pick(20.0, 0.0, ...)`).
+pub const TARGET_PICK_DISTANCE: f32 = 20.0f32
+
+/// Reusable heap-buffer size for `MDT1` / `MDE1` / `MDG1` reads (`16 KiB`).
+pub const DEBUG_SCRATCH_BYTES: u64 = 16_384u64
+
+/// Sentinel meaning `Ui.set_hud_suppress` has not yet been synced in this session.
+pub const SUPPRESS_MASK_UNSET: u32 = 0xFFFF_FFFFu32
+
+/// Interval (ms) between active-locale refresh probes while the F3 overlay is visible.
+pub const LOCALE_REFRESH_INTERVAL_MS: u64 = 2_000u64
+
+/// Returns the exact Minecraft `26.4.1` `DebugEntryHeightmap.HEIGHTMAP_NAMES` label
+/// for a `Heightmap.Types` ordinal (`0..=5`), or `""` if out of range.
+pub fn heightmap_label(ordinal: u32) -> str {
+    match ordinal {
+        0u32 => "(WG) Surface",
+        1u32 => "Surface",
+        2u32 => "(WG) Ocean Floor",
+        3u32 => "Ocean Floor",
+        4u32 => "Motion",
+        5u32 => "Motion (w/o Leaves)",
+        _ => "",
+    }
+}
+
+/// Maps `marrow.DEBUG_PROP_*` (`0=other, 1=false, 2=true`) to `PropEntry.bool_kind`
+/// (`0=other, 1=true/green, 2=false/red`).
+@budget(max_heap_allocs: 0)
+pub fn map_sdk_prop_bool_kind(sdk_kind: u8) -> u8 {
+    if sdk_kind == marrow.DEBUG_PROP_TRUE {
+        1u8
+    } else if sdk_kind == marrow.DEBUG_PROP_FALSE {
+        2u8
+    } else {
+        0u8
+    }
+}
+
+/// Computes the `marrow.HUD_SUPPRESS_*` bitmask for the current config and F3 visibility.
+///
+/// `HUD_SUPPRESS_DEBUG_TEXT` stays armed whenever `!general.disable_mod` because the host
+/// only suppresses `DebugColumn.add` while `DebugScreenEntryList.isOverlayVisible()` is `true`
+/// (preserving `ALWAYS_ON` entries when closed and eliminating any 1-frame vanilla flash on open).
+@budget(max_heap_allocs: 0)
+pub fn compute_hud_suppress_mask(general: GeneralOptions, overlay_visible: bool) -> u32 {
+    if general.disable_mod {
+        return 0u32
+    }
+    let mask: u32 = marrow.HUD_SUPPRESS_DEBUG_TEXT
+    if overlay_visible {
+        if general.hide_debug_crosshair {
+            mask = mask | marrow.HUD_SUPPRESS_DEBUG_CROSSHAIR
+        }
+        if general.hide_bossbar {
+            mask = mask | marrow.HUD_SUPPRESS_BOSSBAR
+        }
+        if general.hide_sidebar {
+            mask = mask | marrow.HUD_SUPPRESS_SIDEBAR
+        }
+    }
+    mask
+}
+
+/// Computes the `marrow.DEBUG_CTRL_*` chart bits requested by `always_show_*` options.
+/// Enforces mutual exclusion between FPS/TPS and Ping/Network charts.
+@budget(max_heap_allocs: 0)
+pub fn compute_auto_chart_bits(general: GeneralOptions) -> u32 {
+    if general.disable_mod {
+        return 0u32
+    }
+    let bits: u32 = 0u32
+    if general.always_show_profiler {
+        bits = bits | marrow.DEBUG_CTRL_PROFILER_CHART
+    }
+    if general.always_show_tps {
+        bits = bits | marrow.DEBUG_CTRL_FPS_CHARTS
+    } else if general.always_show_ping {
+        bits = bits | marrow.DEBUG_CTRL_NETWORK_CHARTS
+    }
+    bits
+}
+
+/// Computes the effective scale in `GuiGraphicsExtractor` logical GUI coordinates,
+/// combining BetterF3's `fontScale` (`0.1..=2.0`) with Minecraft's `debugGuiScale / guiScale`.
+@budget(max_heap_allocs: 0)
+pub fn compute_effective_debug_scale(font_scale: f64, gui_scale: u32, debug_gui_scale: u32) -> f64 {
+    let fs: f64 = clamp_f64_finite(font_scale, MIN_FONT_SCALE, MAX_FONT_SCALE, 1.0f64)
+    if gui_scale == 0u32 || debug_gui_scale == 0u32 || debug_gui_scale >= gui_scale {
+        return fs
+    }
+    let ratio: f64 = debug_gui_scale.to_f64() / gui_scale.to_f64()
+    clamp_f64_finite(fs * ratio, 0.05f64, 4.0f64, fs)
+}
+
+/// Computes the effective overlay width in `GuiGraphicsExtractor` logical GUI coordinates,
+/// matching `DebugScreenOverlay.extractRenderState` when `debugGuiScale < guiScale`.
+@budget(max_heap_allocs: 0)
+pub fn compute_effective_debug_width(ctx_gui_w: i32, ov: marrow.DebugOverlayState) -> f32 {
+    if ov.gui_scale > 0u32 && ov.debug_gui_scale > 0u32 && ov.debug_gui_scale < ov.gui_scale && ov.debug_width > 0u32 {
+        let ratio: f64 = ov.debug_gui_scale.to_f64() / ov.gui_scale.to_f64()
+        return (ov.debug_width.to_f64() * ratio).to_f32()
+    }
+    if ctx_gui_w > 0i32 {
+        ctx_gui_w.to_f32()
+    } else {
+        ov.debug_width.to_f32()
+    }
+}
+
+/// Classifies the currently active client screen for `should_render_debug_hud`.
+@budget(max_heap_allocs: 0)
+pub fn classify_active_screen(
+    ov: marrow.DebugOverlayState,
+    gui_open: bool,
+    gui_page: GuiPage,
+    host_screen_open: bool,
+    pause_open: bool,
+) -> ActiveScreenKind {
+    if (ov.flags & marrow.DEBUG_STATE_OVERLAY_OPEN) != 0u32 {
+        return .Other
+    }
+    if gui_open {
+        if gui_page == GuiPage.Modules {
+            return .Modules
+        }
+        return .Other
+    }
+    if (ov.flags & marrow.DEBUG_STATE_CHAT_OPEN) != 0u32 {
+        return .Chat
+    }
+    if pause_open || host_screen_open {
+        return .Other
+    }
+    .None
+}
+
+/// Returns `true` when `mods` contains at least one enabled instance of `kind`.
+@budget(max_heap_allocs: 0)
+pub fn list_has_enabled_kind(mods: [ModuleConfig], kind: ModuleKind) -> bool {
+    let i: u64 = 0u64
+    while i < mods.len() {
+        if mods[i].enabled && mods[i].kind == kind {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Converts decoded Marrow `DebugOverlayState`, `MDT1`, `MDE1`, and `MDG1` snapshots into
+/// BetterF3's `DebugSnapshot`. Never fabricates absent or host-redacted fields.
+pub fn snapshot_from_host(
+    ov: marrow.DebugOverlayState,
+    tel_opt: Option<marrow.DebugTelemetry>,
+    entries_opt: Option<marrow.DebugEntriesSnapshot>,
+    target_opt: Option<marrow.DebugTarget>,
+    game_time: i64,
+) -> DebugSnapshot {
+    let s: DebugSnapshot = DebugSnapshot.empty()
+    s.game_time = game_time
+    let ov_reduced: bool = (ov.flags & marrow.DEBUG_STATE_REDUCED_DEBUG_INFO) != 0u32
+    s.in_level = (ov.flags & marrow.DEBUG_STATE_IN_LEVEL) != 0u32
+    s.reduced_debug = ov_reduced
+
+    // HelpModule chart visibility from DebugOverlayState.
+    s.has_help_state = true
+    s.show_profiler_chart = (ov.flags & marrow.DEBUG_STATE_PROFILER_CHART) != 0u32
+    s.show_fps_charts = (ov.flags & marrow.DEBUG_STATE_FPS_CHARTS) != 0u32
+    s.show_network_charts = (ov.flags & marrow.DEBUG_STATE_NETWORK_CHARTS) != 0u32
+
+    if tel_opt is .Some(t) {
+        let fl: u32 = t.flags
+        let red: bool = ov_reduced || (fl & marrow.MDT1_FLAG_REDUCED_DEBUG) != 0u32
+        let world_red: bool = (fl & marrow.MDT1_FLAG_WORLD_REDACTED) != 0u32
+        let in_lvl: bool = (fl & marrow.MDT1_FLAG_IN_LEVEL) != 0u32
+        s.reduced_debug = red
+        s.in_level = in_lvl
+
+        // MinecraftModule
+        s.mc_version_name = t.mc_version.clone()
+        s.launched_version = t.launched_version.clone()
+        s.client_brand = t.client_brand.clone()
+
+        // FpsModule
+        s.has_fps = true
+        s.fps = t.fps
+        s.framerate_limit = t.fps_limit
+        s.unlimited_fps_cutoff = if t.unlimited_fps_cutoff > 0i32 {
+            t.unlimited_fps_cutoff
+        } else {
+            UNLIMITED_FRAMERATE_CUTOFF
+        }
+        s.vsync = (fl & marrow.MDT1_FLAG_VSYNC) != 0u32
+
+        // GraphicsModule
+        s.has_graphics = true
+        let vd: i64 = round_f64_to_i64(t.last_view_distance)
+        s.render_distance = if vd < 0i64 { 0i32 } else if vd > 1024i64 { 1024i32 } else { vd.to_i32() }
+        s.biome_blend_radius = t.biome_blend_radius
+        if !red {
+            s.graphics_preset = t.graphics_preset.clone()
+            s.clouds = match t.cloud_status {
+                0u8 => .Off,
+                1u8 => .Fast,
+                _ => .Fancy,
+            }
+            if t.post_effects.len() > 0u64 {
+                let parts: Vec<str> = t.post_effects.split("\n")
+                let pi: u64 = 0u64
+                while pi < parts.len() {
+                    let pe: str = parts[pi].trim()
+                    if pe.len() > 0u64 {
+                        s.post_effects.push(pe)
+                    }
+                    pi += 1u64
+                }
+            }
+        }
+
+        // ServerModule
+        s.has_integrated_server = (fl & marrow.MDT1_FLAG_HAS_INTEGRATED_SERVER) != 0u32
+        s.server_brand = t.server_brand.clone()
+        s.smoothed_tick_ms = t.server_tick_ms.to_f64()
+        s.has_connection = (fl & marrow.MDT1_FLAG_HAS_CONNECTION) != 0u32
+        s.avg_packets_sent = t.avg_sent_packets.to_f64()
+        s.avg_packets_received = t.avg_recv_packets.to_f64()
+        if (fl & marrow.MDT1_FLAG_TICK_SPRINTING) != 0u32 {
+            s.tick_status = .Sprinting
+        } else if (fl & marrow.MDT1_FLAG_TICK_STEPPING) != 0u32 {
+            s.tick_status = .Stepping
+        } else if (fl & marrow.MDT1_FLAG_TICK_FROZEN) != 0u32 {
+            s.tick_status = .Frozen
+        } else {
+            s.tick_status = .Normal
+        }
+
+        // CoordsModule & camera
+        let has_cam: bool = !world_red && (fl & marrow.MDT1_FLAG_HAS_CAMERA) != 0u32
+        s.has_camera = has_cam
+        if has_cam {
+            s.has_chunk_rel = true
+            s.chunk_rel_x = t.chunk_rel_x & 15u8
+            s.chunk_rel_y = t.chunk_rel_y & 15u8
+            s.chunk_rel_z = t.chunk_rel_z & 15u8
+            if !red {
+                s.cam_x = t.cam_x
+                s.cam_y = t.cam_y
+                s.cam_z = t.cam_z
+                s.cam_yaw = t.cam_yaw.to_f64()
+                s.cam_pitch = t.cam_pitch.to_f64()
+                if (fl & marrow.MDT1_FLAG_HAS_VEHICLE) != 0u32 {
+                    s.veh_x = t.veh_x
+                    s.veh_y = t.veh_y
+                    s.veh_z = t.veh_z
+                } else {
+                    s.veh_x = t.cam_x
+                    s.veh_y = t.cam_y
+                    s.veh_z = t.cam_z
+                }
+            }
+        }
+
+        // ChunksModule
+        if in_lvl {
+            s.has_chunks = true
+            s.rendered_sections = t.rendered_sections
+            s.total_sections = t.view_area_size
+            s.smart_cull = !red && (fl & marrow.MDT1_FLAG_SMART_CULL) != 0u32
+            s.has_section_dispatcher = true
+            s.pending_chunks = t.compile_queue_size
+            s.pending_uploads = t.compile_queue_size
+            s.available_buffers = t.free_buffer_count
+            if !red && !world_red {
+                s.client_chunk_cache_cap = t.client_chunks_max
+                s.loaded_chunks_client = t.client_chunks_loaded
+                if s.has_integrated_server {
+                    s.loaded_chunks_server = .Some(t.server_chunks_loaded)
+                }
+                s.forceloaded_chunks = t.forceloaded_chunks
+                if (fl & marrow.MDT1_FLAG_HAS_SPAWN_STATE) != 0u32 {
+                    s.spawn_chunks = .Some(t.spawnable_chunks)
+                }
+            }
+        }
+
+        // LocationModule (strictly omitted when reduced or world_redacted)
+        if in_lvl && !red && !world_red {
+            s.dimension_id = t.dimension_id.clone()
+            s.biome_id = t.biome_id.clone()
+            let chunk_empty: bool = (fl & marrow.MDT1_FLAG_CHUNK_EMPTY) != 0u32
+            let inside_y: bool = (fl & marrow.MDT1_FLAG_INSIDE_BUILD_HEIGHT) != 0u32
+            let has_sc: bool = (fl & marrow.MDT1_FLAG_HAS_SERVER_CHUNK) != 0u32
+            s.client_chunk_loaded = !chunk_empty
+            if !chunk_empty && inside_y {
+                s.has_client_light = true
+                s.light_total = clamp_i32(t.raw_brightness, 0i32, 15i32).to_u8()
+                s.light_sky = clamp_i32(t.client_sky_light, 0i32, 15i32).to_u8()
+                s.light_block = clamp_i32(t.client_block_light, 0i32, 15i32).to_u8()
+            }
+            if has_sc && inside_y {
+                s.has_server_light = true
+                s.server_light_sky = clamp_i32(t.server_sky_light, 0i32, 15i32).to_u8()
+                s.server_light_block = clamp_i32(t.server_block_light, 0i32, 15i32).to_u8()
+            }
+            let hi: u32 = 0u32
+            while hi < 6u32 {
+                let bit: u8 = (1u32 << hi).to_u8()
+                let lbl: str = heightmap_label(hi)
+                if (t.client_heightmap_mask & bit) != 0u8 {
+                    s.heightmaps_client.push(HeightmapEntry { label: lbl.clone(), y: t.client_heightmaps[hi.to_u64()] })
+                }
+                if (t.server_heightmap_mask & bit) != 0u8 {
+                    s.heightmaps_server.push(HeightmapEntry { label: lbl, y: t.server_heightmaps[hi.to_u64()] })
+                }
+                hi += 1u32
+            }
+            if (fl & marrow.MDT1_FLAG_HAS_LOCAL_DIFFICULTY) != 0u32 {
+                s.has_local_difficulty = true
+                s.local_difficulty = t.local_difficulty.to_f64()
+                s.clamped_difficulty = t.clamped_difficulty.to_f64()
+            }
+            s.has_clock_time = true
+            s.overworld_clock_time = t.overworld_clock_time
+            s.slime_chunk = if t.slime_chunk == marrow.SLIME_CHUNK_YES {
+                .Yes
+            } else if t.slime_chunk == marrow.SLIME_CHUNK_NO {
+                .No
+            } else {
+                .Unknown
+            }
+        }
+
+        // EntityModule
+        if in_lvl && !world_red {
+            s.has_entities = true
+            s.particles_str = t.particles.clone()
+            s.rendered_entities = t.rendered_entities
+            s.total_entities = t.total_entities
+            if !red && (fl & marrow.MDT1_FLAG_HAS_SPAWN_STATE) != 0u32 {
+                s.has_mob_counts = true
+                s.mob_counts = t.mob_counts
+            }
+        }
+
+        // SoundModule (strictly omitted when reduced)
+        if !red {
+            if (fl & marrow.MDT1_FLAG_HAS_SOUND_CHANNELS) != 0u32 {
+                s.has_sounds = true
+                s.sounds_playing = t.sound_static_used
+                s.sounds_max = t.sound_static_max
+                s.ambient_playing = t.sound_stream_used
+                s.ambient_max = t.sound_stream_max
+            }
+            if in_lvl && !world_red && std.f32.is_finite(t.mood) {
+                s.mood = .Some(t.mood.to_f64())
+            }
+        }
+
+        // SystemModule
+        if t.clock_month >= 1u8 && t.clock_month <= 12u8 && t.clock_day >= 1u8 && t.clock_day <= 31u8 {
+            s.local_clock = .Some(LocalClock {
+                year: t.clock_year
+                month: t.clock_month
+                day: t.clock_day
+                hour: t.clock_hour
+                minute: t.clock_minute
+                second: t.clock_second
+                millis: t.clock_millis
+                day_of_week: t.clock_day_of_week
+            })
+        }
+        s.java_version = t.java_version.clone()
+        if t.mem_max > 0u64 {
+            s.has_memory = true
+            s.mem_max_bytes = t.mem_max
+            s.mem_total_bytes = t.mem_total
+            s.mem_free_bytes = t.mem_free
+            s.gc_collection_count = t.gc_count
+        }
+        s.cpu_info = t.cpu_info.trim()
+        if t.window_w > 0i32 && t.window_h > 0i32 {
+            s.has_display = true
+            s.window_w = t.window_w
+            s.window_h = t.window_h
+            s.gpu_vendor = t.gpu_vendor.trim()
+        }
+        s.gpu_name = t.gpu_name.trim()
+        s.has_gpu_util = true
+        s.gpu_utilization_pct = t.gpu_util_pct
+        s.graphics_api = t.graphics_api.trim()
+        s.gpu_driver = t.gpu_driver.trim()
+    }
+
+    // MDE1: other mods' registered DEBUG_SCREEN_ENTRY groups -> MiscLeft / MiscRight.
+    if entries_opt is .Some(es) {
+        let es_red: bool = s.reduced_debug || (es.flags & marrow.MDE1_HDR_REDUCED_DEBUG) != 0u16
+        let gi: u64 = 0u64
+        while gi < es.groups.len() {
+            let grp: marrow.DebugEntryGroup = es.groups[gi].clone()
+            let is_van: bool = (grp.flags & marrow.MDE1_REC_IS_VANILLA) != 0u8
+            let allow_red: bool = (grp.flags & marrow.MDE1_REC_ALLOWED_IN_REDUCED) != 0u8
+            if !is_van && !(es_red && !allow_red) && (grp.lines.len() > 0u64 || grp.facts.len() > 0u64) {
+                let to_right: bool = grp.side == marrow.DEBUG_SIDE_RIGHT
+                if grp.group_title.len() > 0u64 {
+                    push_misc_line(mut s, to_right, grp.group_title.clone(), allow_red)
+                }
+                let li: u64 = 0u64
+                while li < grp.lines.len() {
+                    if grp.lines[li].len() > 0u64 {
+                        push_misc_line(mut s, to_right, grp.lines[li].clone(), allow_red)
+                    }
+                    li += 1u64
+                }
+                let fi: u64 = 0u64
+                while fi < grp.facts.len() {
+                    let lbl: str = grp.facts[fi].label.clone()
+                    let val: str = grp.facts[fi].value.clone()
+                    let txt: str = if lbl.len() > 0u64 { "${lbl}: ${val}" } else { val }
+                    if txt.len() > 0u64 {
+                        push_misc_line(mut s, to_right, txt, allow_red)
+                    }
+                    fi += 1u64
+                }
+            }
+            gi += 1u64
+        }
+    }
+
+    // MDG1: 20-block targeted block / fluid / entity (strictly omitted under reducedDebugInfo).
+    if !s.reduced_debug {
+        if target_opt is .Some(tg) {
+            if tg.block is .Some(b) {
+                s.target_block = .Some(TargetBlockInfo {
+                    x: b.x
+                    y: b.y
+                    z: b.z
+                    id: b.id.clone()
+                    props: convert_sdk_props(b.props.view_of())
+                    tags: b.tags.clone()
+                })
+            }
+            if tg.fluid is .Some(f) {
+                s.target_fluid = .Some(TargetFluidInfo {
+                    x: f.x
+                    y: f.y
+                    z: f.z
+                    id: f.id.clone()
+                    props: convert_sdk_props(f.props.view_of())
+                    tags: f.tags.clone()
+                })
+            }
+            if tg.entity is .Some(e) {
+                s.target_entity = .Some(TargetEntityInfo {
+                    id: e.id.clone()
+                    tags: e.tags.clone()
+                })
+            }
+        }
+    }
+
+    s
+}
+
+priv fn push_misc_line(mut s: DebugSnapshot, to_right: bool, text: str, allow_red: bool) {
+    let item: MiscEntryLine = MiscEntryLine { text: text.clone(), allowed_in_reduced: allow_red }
+    if to_right {
+        s.misc_right.push(item)
+    } else {
+        s.misc_left.push(item)
+    }
+}
+
+priv fn convert_sdk_props(src: [marrow.DebugStateProp]) -> Vec<PropEntry> {
+    let out: Vec<PropEntry> = Vec.with_capacity<PropEntry>(src.len())
+    let i: u64 = 0u64
+    while i < src.len() {
+        out.push(PropEntry {
+            key: src[i].name.clone()
+            value: src[i].value.clone()
+            bool_kind: map_sdk_prop_bool_kind(src[i].bool_kind)
+        })
+        i += 1u64
+    }
+    out
+}
+
+/// Lazily reads `MDT1`, (optionally) `MDE1`, and (optionally) `MDG1` into the caller's
+/// reusable heap-backed `scratch` buffer (`>= 16 KiB`). Returns `(snapshot, host_alloc_rate_bps)`.
+pub fn sample_live_snapshot(
+    mut scratch: [u8],
+    ov: marrow.DebugOverlayState,
+    game_time: i64,
+    want_target: bool,
+    want_misc: bool,
+) -> (DebugSnapshot, u64) needs { marrow.Ui } {
+    let cap: u64 = scratch.len()
+    let tel_opt: Option<marrow.DebugTelemetry> = .None
+    let host_rate: u64 = 0u64
+    let tn: i64 = marrow.Ui.debug_telemetry(mut scratch)
+    if tn > 0i64 && tn.to_u64() <= cap {
+        if marrow.decode_debug_telemetry(scratch[0u64..tn.to_u64()]) is .Some(t) {
+            host_rate = t.alloc_rate_bps
+            tel_opt = .Some(t)
+        }
+    }
+
+    let reduced: bool = (ov.flags & marrow.DEBUG_STATE_REDUCED_DEBUG_INFO) != 0u32
+        || (match tel_opt {
+            .Some(t) => (t.flags & marrow.MDT1_FLAG_REDUCED_DEBUG) != 0u32,
+            .None => false,
+        })
+
+    let entries_opt: Option<marrow.DebugEntriesSnapshot> = .None
+    if want_misc {
+        let en: i64 = marrow.Ui.debug_entries_snapshot(false, mut scratch)
+        if en > 0i64 && en.to_u64() <= cap {
+            entries_opt = marrow.decode_debug_entries(scratch[0u64..en.to_u64()])
+        }
+    }
+
+    let target_opt: Option<marrow.DebugTarget> = .None
+    if want_target && !reduced {
+        let gn: i64 = marrow.Ui.debug_target(TARGET_PICK_DISTANCE, mut scratch)
+        if gn > 0i64 && gn.to_u64() <= cap {
+            target_opt = marrow.decode_debug_target(scratch[0u64..gn.to_u64()])
+        }
+    }
+
+    (snapshot_from_host(ov, tel_opt, entries_opt, target_opt, game_time), host_rate)
+}
