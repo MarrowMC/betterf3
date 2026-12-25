@@ -108,6 +108,8 @@ pub struct GuiState {
     pub host_seen_open: bool
     /// Grace ticks before reconciling an unacknowledged `open_local_screen`.
     pub open_grace_ticks: u8
+    /// `true` when opened over a parent menu (e.g. Mod Menu on TitleScreen or PauseScreen).
+    pub opened_over_menu: bool
     /// Currently displayed page.
     pub page: GuiPage
     /// `true` when any `Ui.text_edit` held keyboard focus on the most recent rendered frame.
@@ -170,6 +172,7 @@ pub fn GuiState.new() -> GuiState {
         pending_ticks: 0u8
         host_seen_open: false
         open_grace_ticks: 0u8
+        opened_over_menu: false
         page: .Root
         any_text_focused: false
         esc_latched: false
@@ -203,6 +206,7 @@ pub fn GuiState.reset(mut g: GuiState) {
     g.pending_ticks = 0u8
     g.host_seen_open = false
     g.open_grace_ticks = 0u8
+    g.opened_over_menu = false
     g.page = .Root
     g.any_text_focused = false
     g.esc_latched = false
@@ -217,6 +221,7 @@ pub fn GuiState.enter_open(mut g: GuiState, cfg: Config, page: GuiPage, side: Po
     g.open = true
     g.host_seen_open = false
     g.open_grace_ticks = 6u8
+    g.opened_over_menu = false
     g.any_text_focused = false
     g.esc_latched = false
     g.open_palette = .None

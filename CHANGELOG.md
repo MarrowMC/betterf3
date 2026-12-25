@@ -2,6 +2,29 @@
 
 All notable changes to `MarrowMC/betterf3` (unofficial Marrow port of `TreyRuffy/BetterF3`) are documented in this file.
 
+## 2026-12-26 v0.0.2
+
+### Highlights
+
+- **Mod Menu Integration**: BetterF3 now shows its icon, description, authors, credits, and links in Mod Menu, and clicking **Configure** from either the Title Screen or the Pause Menu opens BetterF3's config screen and returns cleanly to Mod Menu on close. ([#2](https://github.com/MarrowMC/betterf3/pull/2))
+- **`/betterf3` Tab-Completion**: Declared `/betterf3` and its subcommands (`config`, `general`, `left`, `right`, `reload`, `reset`) as a client command so chat highlights it as valid and offers tab-completion. ([#2](https://github.com/MarrowMC/betterf3/pull/2))
+
+### Mod Menu & Commands
+
+#### Improvements
+
+- Added `MCAT` catalog metadata to `marrow.blood` (`description`, `icon: "assets/betterf3/icon.png"`, `homepage`, `issues`, `contributors`, `links`, `namespaces`, `update_checker: true`, and `has_config_screen: true`), and bumped `sdk` to `^0.3.8` for Marrow `v0.3.9`. ([#2](https://github.com/MarrowMC/betterf3/pull/2))
+- Subscribed to `.ScreenLifecycle` (`on_screen_lifecycle`) to handle `SCREEN_EVENT_OPEN_CONFIG` via `Ui.open_local_screen_ex` (`SCREEN_FLAG_ALLOW_OVER_MENU | SCREEN_FLAG_PAUSE | SCREEN_FLAG_MENU_BG`), respect `Ui.is_screen_suspended()`, keep the screen open over `PauseScreen` and `TitleScreen`, and clear state cleanly on `SCREEN_EVENT_CLOSE`. ([#2](https://github.com/MarrowMC/betterf3/pull/2))
+- Added the declarative client `commands` entry for `/betterf3 [config|general|left|right|reload|reset]`. ([#2](https://github.com/MarrowMC/betterf3/pull/2))
+
+#### Bug fixes
+
+- Cancelled the `Escape` input event when closing the root config screen from `on_input` so closing BetterF3 back into a parent Mod Menu screen does not also dismiss Mod Menu. ([#2](https://github.com/MarrowMC/betterf3/pull/2))
+
+**Compatibility:** Requires Marrow `v0.3.9+` on Minecraft `26.4.1`.
+
+**Full Changelog**: https://github.com/MarrowMC/betterf3/compare/v0.0.1...v0.0.2
+
 ## 2026-12-25 v0.0.1
 
 ### Highlights

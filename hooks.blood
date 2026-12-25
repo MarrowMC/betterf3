@@ -144,12 +144,66 @@ priv fn ensure_f3_open_for_config(mut st: LiveState) needs { marrow.Ui } {
     }
 }
 
+/// Opens the BetterF3 config screen stacked over a parent menu (such as Mod Menu on
+/// `TitleScreen` or `PauseScreen`) so closing returns cleanly to the parent screen.
+priv fn open_config_over_menu(mut st: LiveState) -> bool needs { marrow.Ui } {
+    let flags: u32 = marrow.SCREEN_FLAG_ALLOW_OVER_MENU | marrow.SCREEN_FLAG_PAUSE | marrow.SCREEN_FLAG_MENU_BG
+    if !marrow.Ui.open_local_screen_ex(CONFIG_SCREEN_ID, flags) {
+        return false
+    }
+    st.gui.pending_open = false
+    st.gui.pending_ticks = 0u8
+    let cfg_copy: Config = st.config.clone()
+    st.gui.enter_open(cfg_copy, .Root, .Left)
+    st.gui.opened_over_menu = true
+    true
+}
+
+/// Screen lifecycle hook (`.ScreenLifecycle`). Handles Mod Menu `SCREEN_EVENT_OPEN_CONFIG`
+/// (from Title Screen or Pause Menu) and external `SCREEN_EVENT_CLOSE` notifications.
+pub fn on_screen_lifecycle() needs { marrow.Core, marrow.Ui, marrow.Save } {
+    let .Some(ev) = marrow.Ui.screen_event() else {
+        return
+    }
+    if ev.kind == marrow.SCREEN_EVENT_OPEN_CONFIG {
+        if ev.target_mod_hash != prim.id_hash_full(MOD_ID) {
+            return
+        }
+        let .Some(lease) = claim_state() else {
+            return
+        }
+        defer release_state(move lease)
+        let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+        if !sl[0u64].config_loaded {
+            sl[0u64].config = load_config()
+            sl[0u64].config_loaded = true
+        }
+        let _ok: bool = open_config_over_menu(mut sl[0u64])
+        return
+    }
+    if ev.kind == marrow.SCREEN_EVENT_CLOSE {
+        let .Some(lease) = try_claim_state() else {
+            return
+        }
+        defer release_state(move lease)
+        let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+        if sl[0u64].gui.open && sl[0u64].gui.host_seen_open && !marrow.Ui.is_screen_suspended() {
+            let sid: u32 = marrow.Ui.gui_screen_id()
+            if !marrow.Ui.gui_screen_open() || (sid != CONFIG_SCREEN_ID.to_u32() && sid != 0u32) {
+                sl[0u64].gui.reset()
+            }
+        }
+    }
+}
+
 /// Attempts to open the BetterF3 config screen immediately, falling back to a short
 /// deferred `pending_open` if another screen is still dismissing.
 priv fn request_open_config(mut st: LiveState, page: GuiPage, side: Position) needs { marrow.Ui } {
     if st.gui.open {
+        let was_over: bool = st.gui.opened_over_menu
         let cfg_copy: Config = st.config.clone()
         st.gui.enter_open(cfg_copy, page, side)
+        st.gui.opened_over_menu = was_over
         st.gui.host_seen_open = true
         return
     }
@@ -264,10 +318,11 @@ pub fn on_client_tick() needs { marrow.Core, marrow.Ui, marrow.Save } {
     }
 
     // Reconcile if vanilla/host closed MarrowScreen externally.
-    if sl[0u64].gui.open {
+    if sl[0u64].gui.open && !marrow.Ui.is_screen_suspended() {
         let host_open: bool = marrow.Ui.gui_screen_open()
         let sid: u32 = marrow.Ui.gui_screen_id()
-        if host_open && (sid == CONFIG_SCREEN_ID.to_u32() || sid == 0u32) && !sl[0u64].pause_screen_open {
+        let pause_ok: bool = sl[0u64].gui.opened_over_menu || !sl[0u64].pause_screen_open
+        if host_open && (sid == CONFIG_SCREEN_ID.to_u32() || sid == 0u32) && pause_ok {
             sl[0u64].gui.host_seen_open = true
         } else if sl[0u64].gui.host_seen_open {
             sl[0u64].gui.reset()
@@ -535,10 +590,16 @@ priv fn apply_gui_action(mut st: LiveState, action: GuiAction, from_input: bool)
             let _ov: Option<marrow.DebugOverlayState> = sync_debug_overlay(mut st)
             st.gui.reset()
             let _closed: bool = marrow.Ui.close_local_screen()
+            if from_input {
+                marrow.Core.cancel_event()
+            }
         },
         .Close => {
             st.gui.reset()
             let _closed: bool = marrow.Ui.close_local_screen()
+            if from_input {
+                marrow.Core.cancel_event()
+            }
         },
         .Consumed => {
             if from_input {
@@ -558,7 +619,7 @@ priv fn apply_gui_action(mut st: LiveState, action: GuiAction, from_input: bool)
 }
 
 priv fn step_input_state(mut st: LiveState) needs { marrow.Core, marrow.Input, marrow.Ui, marrow.Save } {
-    if !st.gui.open {
+    if !st.gui.open || marrow.Ui.is_screen_suspended() {
         return
     }
     let esc_pressed: bool = marrow.Input.key_just_pressed(marrow.KEY_ESCAPE)
@@ -575,7 +636,7 @@ priv fn step_input_state(mut st: LiveState) needs { marrow.Core, marrow.Input, m
 }
 
 priv fn step_hud_state(mut st: LiveState) needs { marrow.Core, marrow.Ui, marrow.Input, marrow.Assets, marrow.Save } {
-    if !st.gui.open {
+    if !st.gui.open || marrow.Ui.is_screen_suspended() {
         return
     }
     let esc_pressed: bool = marrow.Input.key_just_pressed(marrow.KEY_ESCAPE)

@@ -1,15 +1,33 @@
-// Unofficial Marrow port of TreyRuffy/BetterF3 (MIT).
+// Unofficial Marrow port of TreyRuffy/BetterF3 (MIT, v20.0.0).
 // Not made by, endorsed by, or affiliated with cominixo or TreyRuffy.
 Mod {
     id: "betterf3"
     name: "BetterF3 (Unofficial Marrow Port)"
-    version: "0.0.1"
+    version: "0.0.2"
     side: .Client
-    sdk: "^0.3.7"
+    sdk: "^0.3.8"
     mc: ["26.4.1"]
     license: "MIT"
-    authors: ["MarrowMC", "cominixo (upstream)", "TreyRuffy (upstream)"]
+    description: "Replaces Minecraft's original debug HUD with a highly customizable, more human-readable HUD. Unofficial Marrow port of TreyRuffy/BetterF3 (v20.0.0)."
+    icon: "assets/betterf3/icon.png"
     repo: "https://github.com/MarrowMC/betterf3"
+    homepage: "https://github.com/MarrowMC/betterf3"
+    issues: "https://github.com/MarrowMC/betterf3/issues"
+    authors: ["MarrowMC", "cominixo (upstream)", "TreyRuffy (upstream)"]
+    contributors: [
+        Credit { name: "MarrowMC (unofficial port)", role: "Author", homepage: "https://github.com/MarrowMC/betterf3" },
+        Credit { name: "cominixo (upstream)", role: "Author", homepage: "https://github.com/cominixo" },
+        Credit { name: "TreyRuffy (upstream)", role: "Author", homepage: "https://github.com/TreyRuffy/BetterF3" },
+        Credit { name: "Nirewen (upstream icon)", role: "Artist", homepage: "https://github.com/Nirewen" }
+    ]
+    links: [
+        Link { key: "modmenu.modrinth", url: "https://modrinth.com/mod/betterf3" },
+        Link { key: "modmenu.curseforge", url: "https://www.curseforge.com/minecraft/mc-mods/betterf3" },
+        Link { key: "modmenu.crowdin", url: "https://crowdin.com/project/betterf3" }
+    ]
+    has_config_screen: true
+    update_checker: true
+    namespaces: ["betterf3"]
     caps: [.WorldRead, .Input, .Hud, .Assets, .Save]
     hooks: [
         .Init,
@@ -21,7 +39,23 @@ Mod {
         .DebugKey,
         .WorldLoad,
         .ConfigReload,
-        .ClientCommand
+        .ClientCommand,
+        .ScreenLifecycle
+    ]
+    commands: [
+        Command {
+            name: "betterf3"
+            side: .Client
+            executable: true
+            children: [
+                "config",
+                "general",
+                "left",
+                "right",
+                "reload",
+                "reset"
+            ]
+        }
     ]
     deps: []
 }

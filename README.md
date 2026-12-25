@@ -31,7 +31,7 @@ All vanilla `F3 + <key>` shortcuts (`F3 + 1/2/3/4`, `B`, `G`, `H`, `Q`, `F6`, et
 ## Compatibility
 
 - **Minecraft:** `26.4.1` (client-only, standalone vanilla).
-- **Marrow:** `v0.3.8+` (post-`v0.3.7` `259ac118+`, `SDK_SCHEMA_HASH = 0xC445AA1F434E8AB4`, `HOOK_HUD_PHASE` and `HOOK_DEBUG_KEY`).
+- **Marrow:** `v0.3.9+` (`sdk: "^0.3.8"`, includes Mod Menu `Configure` integration and `/betterf3` tab-completion).
 - **Capabilities:** `WorldRead`, `Input`, `Hud`, `Assets`, `Save` (no `Fs`, `Process`, `Net`, or `WorldWrite`).
 
 ## Configuration

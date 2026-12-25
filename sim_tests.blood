@@ -369,6 +369,7 @@ priv fn budget_probe_idle_hooks() needs { marrow.Core, marrow.Ui, marrow.Input, 
     on_hud_2d()
     on_hud_phase()
     on_debug_key()
+    on_screen_lifecycle()
 }
 
 test "sim_idle_hooks_zero_heap_allocs_over_noop_vtable" {
@@ -747,4 +748,86 @@ test "sim_debug_key_combos_and_auto_start" {
         release_state(move lease)
     }
     assert std.sync.Shared.with_mutex<marrow.SimState, bool>(sim, |mut s: marrow.SimState| -> bool { s.event_cancelled })
+}
+
+test "sim_screen_lifecycle_modmenu_open_config_and_close" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer {
+        provide { marrow.SimHost(sim) } { on_shutdown() }
+        marrow.sim_close(move sim)
+    }
+
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+        s.viewport_w = 640i32
+        s.viewport_h = 360i32
+        s.config.insert("ui.mc_pause_screen", "1")
+    })
+    provide { marrow.SimHost(sim) } { on_init() }
+
+    // Unrelated mod's OPEN_CONFIG is ignored.
+    marrow.sim_set_screen_event(sim, .Some(marrow.ScreenLifecycleEvent {
+        kind: marrow.SCREEN_EVENT_OPEN_CONFIG
+        screen_kind: marrow.SCREEN_KIND_TITLE
+        flags: marrow.SCREEN_EV_HAS_PARENT
+        width: 640u16
+        height: 360u16
+        class_hash: 0u64
+        parent_class_hash: 0u64
+        target_mod_hash: prim.id_hash_full("other_mod")
+    }))
+    provide { marrow.SimHost(sim) } {
+        on_screen_lifecycle()
+        let .Some(lease) = try_claim_state() else { assert false; return }
+        let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+        assert !sl[0u64].gui.open
+        release_state(move lease)
+    }
+
+    // Matching target opens over TitleScreen/PauseScreen with opened_over_menu = true.
+    marrow.sim_set_screen_event(sim, .Some(marrow.ScreenLifecycleEvent {
+        kind: marrow.SCREEN_EVENT_OPEN_CONFIG
+        screen_kind: marrow.SCREEN_KIND_PAUSE
+        flags: marrow.SCREEN_EV_HAS_PARENT | marrow.SCREEN_EV_PAUSES
+        width: 640u16
+        height: 360u16
+        class_hash: 0u64
+        parent_class_hash: 0u64
+        target_mod_hash: prim.id_hash_full(MOD_ID)
+    }))
+    provide { marrow.SimHost(sim) } {
+        on_screen_lifecycle()
+        on_client_tick()
+        on_hud_2d()
+        let .Some(lease) = try_claim_state() else { assert false; return }
+        let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+        assert sl[0u64].gui.open
+        assert sl[0u64].gui.opened_over_menu
+        assert sl[0u64].gui.page == .Root
+        sl[0u64].gui.host_seen_open = true
+        release_state(move lease)
+    }
+
+    // External SCREEN_EVENT_CLOSE when host screen is gone resets GUI cleanly.
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+        s.gui_screen_open = false
+        s.gui_screen_id = 0u32
+    })
+    marrow.sim_set_screen_event(sim, .Some(marrow.ScreenLifecycleEvent {
+        kind: marrow.SCREEN_EVENT_CLOSE
+        screen_kind: marrow.SCREEN_KIND_MARROW
+        flags: 0u32
+        width: 0u16
+        height: 0u16
+        class_hash: 0u64
+        parent_class_hash: 0u64
+        target_mod_hash: 0u64
+    }))
+    provide { marrow.SimHost(sim) } {
+        on_screen_lifecycle()
+        let .Some(lease) = try_claim_state() else { assert false; return }
+        let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+        assert !sl[0u64].gui.open
+        assert !sl[0u64].gui.opened_over_menu
+        release_state(move lease)
+    }
 }

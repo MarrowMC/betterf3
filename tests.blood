@@ -493,7 +493,7 @@ test "all_15_modules_format_accurately" {
     assert !ml.contains("4 tx")
 
     let mr: str = join_plain(format_module_en(ModuleConfig.defaults(.MiscRight), s, vel, rate, false).view_of())
-    assert mr.contains("BetterF3 Version: 0.0.1")
+    assert mr.contains("BetterF3 Version: 0.0.2")
     assert mr.contains("Bloodstream: Active")
     assert mr.contains("AppleSkin: Sat 5.0")
     assert !mr.contains("Java:")
